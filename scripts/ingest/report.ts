@@ -1,0 +1,234 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+import type {
+  IngestMode,
+  IngestReport,
+  NormalizedItem,
+  StoreReport,
+} from "./types";
+
+const reportDir = path.join(process.cwd(), "data", "import");
+
+export function buildReport({
+  mode,
+  confirm,
+  limit,
+  stores,
+  items,
+}: {
+  mode: IngestMode;
+  confirm: boolean;
+  limit: number;
+  stores: StoreReport[];
+  items: NormalizedItem[];
+}): IngestReport {
+  const duplicateMap = new Map<string, NormalizedItem[]>();
+
+  for (const item of items) {
+    const products = duplicateMap.get(item.duplicateColorKey) ?? [];
+    products.push(item);
+    duplicateMap.set(item.duplicateColorKey, products);
+  }
+
+  const possibleDuplicates = Array.from(duplicateMap.entries())
+    .filter(([, products]) => new Set(products.map((item) => item.product.slug)).size > 1)
+    .map(([key, products]) => ({
+      key,
+      products: Array.from(
+        new Set(
+          products.map((item) => `${item.offer.storeSlug}:${item.product.name}`),
+        ),
+      ),
+    }));
+  const productsWithoutPrice = items.filter((item) => item.offer.price === null);
+  const productsWithoutUrl = items.filter((item) => !item.offer.offerUrl);
+
+  return {
+    mode,
+    dryRun: mode !== "import",
+    confirm,
+    limit,
+    generatedAt: new Date().toISOString(),
+    stores,
+    totals: {
+      productsFound: items.length,
+      offersFound: items.filter((item) => item.offer.price && item.offer.offerUrl)
+        .length,
+      errors: stores.reduce((total, store) => total + store.errors.length, 0),
+      warnings: stores.reduce((total, store) => total + store.warnings.length, 0),
+      possibleDuplicates: possibleDuplicates.length,
+      productsWithoutPrice: productsWithoutPrice.length,
+      productsWithoutUrl: productsWithoutUrl.length,
+    },
+    possibleDuplicates,
+    productsWithoutPrice,
+    productsWithoutUrl,
+  };
+}
+
+export async function writeReports(report: IngestReport, items: NormalizedItem[]) {
+  await mkdir(reportDir, { recursive: true });
+  await Promise.all([
+    writeFile(
+      path.join(reportDir, "latest-report.json"),
+      `${JSON.stringify(report, null, 2)}\n`,
+    ),
+    writeFile(path.join(reportDir, "latest-products.csv"), productsCsv(items)),
+    writeFile(path.join(reportDir, "latest-offers.csv"), offersCsv(items)),
+  ]);
+
+  await Promise.all(
+    report.stores.map(async (storeReport) => {
+      const storeItems = items.filter(
+        (item) => item.offer.storeSlug === storeReport.store,
+      );
+      const storeDir = path.join(reportDir, storeReport.store);
+      const storeOnlyReport = buildReport({
+        mode: report.mode,
+        confirm: report.confirm,
+        limit: report.limit,
+        stores: [storeReport],
+        items: storeItems,
+      });
+
+      await mkdir(storeDir, { recursive: true });
+      await Promise.all([
+        writeFile(
+          path.join(storeDir, "latest-report.json"),
+          `${JSON.stringify(storeOnlyReport, null, 2)}\n`,
+        ),
+        writeFile(path.join(storeDir, "latest-products.csv"), productsCsv(storeItems)),
+        writeFile(path.join(storeDir, "latest-offers.csv"), offersCsv(storeItems)),
+      ]);
+    }),
+  );
+}
+
+export function printReport(report: IngestReport) {
+  console.log(`Modo: ${report.mode}${report.dryRun ? " (sin escritura)" : ""}`);
+  console.log(`Limite: ${report.limit}`);
+
+  for (const store of report.stores) {
+    console.log("");
+    console.log(`Tienda: ${store.store} [${store.status}]`);
+    console.log(`- productos encontrados: ${store.productsFound}`);
+    console.log(`- ofertas encontradas: ${store.offersFound}`);
+    console.log(
+      `- categorias recorridas: ${formatVisitedCategories(
+        store.categoriesVisited,
+      )}`,
+    );
+    console.log(`- errores: ${store.errors.length}`);
+    console.log(`- advertencias: ${store.warnings.length}`);
+
+    for (const warning of store.warnings) console.log(`  warning: ${warning}`);
+    for (const error of store.errors) console.log(`  error: ${error}`);
+
+    if (store.examples.length > 0) {
+      console.log("- ejemplos normalizados:");
+      for (const item of store.examples.slice(0, 5)) {
+        console.log(
+          `  ${item.originalName} -> ${item.normalizedName} | ${item.product.categorySlug} | ${item.product.brandName} | ${item.offer.price ?? "sin precio"} ${item.offer.currency}`,
+        );
+      }
+    }
+  }
+
+  console.log("");
+  console.log("Totales:");
+  console.log(`- productos: ${report.totals.productsFound}`);
+  console.log(`- ofertas validas: ${report.totals.offersFound}`);
+  console.log(
+    `- posibles duplicados por color: ${report.totals.possibleDuplicates}`,
+  );
+  console.log(`- productos sin precio: ${report.totals.productsWithoutPrice}`);
+  console.log(`- productos sin URL: ${report.totals.productsWithoutUrl}`);
+  console.log("- reportes: data/import/latest-report.json");
+  console.log("- productos CSV: data/import/latest-products.csv");
+  console.log("- ofertas CSV: data/import/latest-offers.csv");
+
+  for (const store of report.stores) {
+    console.log(
+      `- reporte ${store.store}: data/import/${store.store}/latest-report.json`,
+    );
+  }
+}
+
+function productsCsv(items: NormalizedItem[]) {
+  return toCsv(
+    [
+      "store",
+      "original_name",
+      "normalized_name",
+      "slug",
+      "brand",
+      "category",
+      "price",
+      "currency",
+      "offer_url",
+      "image_url",
+      "warnings",
+    ],
+    items.map((item) => [
+      item.offer.storeSlug,
+      item.originalName,
+      item.normalizedName,
+      item.product.slug,
+      item.product.brandName,
+      item.product.categorySlug,
+      String(item.offer.price ?? ""),
+      item.offer.currency,
+      item.offer.offerUrl ?? "",
+      item.product.imageUrl ?? "",
+      item.warnings.join("|"),
+    ]),
+  );
+}
+
+function offersCsv(items: NormalizedItem[]) {
+  return toCsv(
+    [
+      "product_slug",
+      "store",
+      "price",
+      "currency",
+      "offer_url",
+      "availability",
+      "source_type",
+      "last_checked_at",
+    ],
+    items.map((item) => [
+      item.product.slug,
+      item.offer.storeSlug,
+      String(item.offer.price ?? ""),
+      item.offer.currency,
+      item.offer.offerUrl ?? "",
+      item.offer.availability,
+      item.offer.sourceType,
+      item.offer.lastCheckedAt,
+    ]),
+  );
+}
+
+function toCsv(headers: string[], rows: string[][]) {
+  return `${[headers, ...rows].map((row) => row.map(escapeCsv).join(",")).join("\n")}\n`;
+}
+
+function escapeCsv(value: string) {
+  if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`;
+  return value;
+}
+
+function formatVisitedCategories(categories: StoreReport["categoriesVisited"]) {
+  if (categories.length === 0) return "ninguna";
+
+  const grouped = new Map<string, number>();
+  for (const visit of categories) {
+    grouped.set(visit.category, (grouped.get(visit.category) ?? 0) + 1);
+  }
+
+  return Array.from(grouped.entries())
+    .map(([category, count]) => `${category} (${count})`)
+    .join(", ");
+}
