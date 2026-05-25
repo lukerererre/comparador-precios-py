@@ -1,31 +1,77 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { config as loadDotenv } from "dotenv";
+import path from "node:path";
 
 import { initialCategories } from "./normalize";
-import type { NormalizedItem, StoreConfig } from "./types";
+import type { NormalizedItem, StoreConfig, StoreSlug } from "./types";
+
+type ImportResult = {
+  storesRead: number;
+  categoriesRead: number;
+  brandsRead: number;
+  productsRead: number;
+  offersRead: number;
+  storesUpserted: number;
+  categoriesUpserted: number;
+  brandsUpserted: number;
+  productsUpserted: number;
+  offersUpserted: number;
+  skippedProducts: number;
+  skippedOffers: number;
+  supabaseErrors: number;
+  environment: SupabaseEnvironmentSummary;
+  postImport: Array<{
+    store: StoreSlug;
+    totalOffers: number;
+    scrapedOffers: number;
+  }>;
+};
+
+type SupabaseEnvironmentSummary = {
+  projectHost: string;
+  serviceKeyType: string;
+};
+
+type IdRow = {
+  id: string;
+  slug: string;
+};
+
+type OfferRow = {
+  id: string;
+  source_type: string;
+};
 
 export function loadEnvironment() {
-  loadDotenv({ path: ".env.local", override: false });
-  loadDotenv({ path: ".env", override: false });
+  loadDotenv({
+    path: path.join(process.cwd(), ".env"),
+    override: false,
+    quiet: true,
+  });
+  loadDotenv({
+    path: path.join(process.cwd(), ".env.local"),
+    override: true,
+    quiet: true,
+  });
 }
 
 export function getAdminClient() {
-  loadEnvironment();
+  const environment = getSupabaseEnvironment();
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    throw new Error(
-      "Faltan NEXT_PUBLIC_SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY en el entorno.",
-    );
-  }
-
-  return createClient(supabaseUrl, serviceRoleKey, {
+  return createClient(environment.supabaseUrl, environment.serviceRoleKey, {
     auth: {
       persistSession: false,
+      autoRefreshToken: false,
     },
   });
+}
+
+export function getSupabaseEnvironmentSummary(): SupabaseEnvironmentSummary {
+  const environment = getSupabaseEnvironment();
+  return {
+    projectHost: environment.projectHost,
+    serviceKeyType: environment.serviceKeyType,
+  };
 }
 
 export async function importItems({
@@ -36,66 +82,138 @@ export async function importItems({
   supabase: SupabaseClient;
   stores: StoreConfig[];
   items: NormalizedItem[];
-}) {
-  await upsertStores(supabase, stores);
-  await upsertCategories(supabase);
-  await upsertBrands(supabase, items);
-
-  const categoryIds = await fetchIds(supabase, "categories", "slug");
-  const brandIds = await fetchIds(supabase, "brands", "slug");
-  const storeIds = await fetchIds(supabase, "stores", "slug");
-
-  const products = items.map((item) => ({
-    slug: item.product.slug,
-    name: item.product.name,
-    description: item.product.description,
-    image_url: item.product.imageUrl,
-    category_id: categoryIds.get(item.product.categorySlug),
-    brand_id: brandIds.get(item.product.brandSlug),
-    is_popular: false,
-  }));
-
-  const validProducts = products.filter(
-    (product) => product.category_id && product.brand_id,
+}): Promise<ImportResult> {
+  const supabaseErrors = 0;
+  const storeRows = uniqueBy(stores, (store) => store.slug);
+  const productRows = uniqueBy(
+    items.map((item) => ({
+      slug: item.product.slug,
+      name: item.product.name,
+      description: item.product.description,
+      image_url: item.product.imageUrl,
+      categorySlug: item.product.categorySlug,
+      brandSlug: item.product.brandSlug,
+      is_popular: false,
+    })),
+    (product) => product.slug,
+  );
+  const brandRows = uniqueBy(
+    items.map((item) => ({
+      slug: item.product.brandSlug,
+      name: item.product.brandName,
+    })),
+    (brand) => brand.slug,
   );
 
-  const productError = await supabase.from("products").upsert(validProducts, {
-    onConflict: "slug",
-  });
-  if (productError.error) throw productError.error;
+  const storesUpserted = await upsertStores(supabase, storeRows);
+  const categoriesUpserted = await upsertCategories(supabase);
+  const brandsUpserted = await upsertBrands(supabase, brandRows);
 
-  const productIds = await fetchIds(supabase, "products", "slug");
-  const offers = items
-    .filter((item) => item.offer.price !== null && item.offer.offerUrl)
-    .map((item) => ({
-      product_id: productIds.get(item.product.slug),
-      store_id: storeIds.get(item.offer.storeSlug),
-      price: item.offer.price,
-      currency: item.offer.currency,
-      offer_url: item.offer.offerUrl,
-      availability: item.offer.availability,
-      source_type: item.offer.sourceType,
-      external_id: item.offer.externalId,
-      is_active: true,
-      last_checked_at: item.offer.lastCheckedAt,
+  const categoryIds = await fetchIdsBySlug(
+    supabase,
+    "categories",
+    initialCategories.map((category) => category.slug),
+  );
+  const brandIds = await fetchIdsBySlug(
+    supabase,
+    "brands",
+    brandRows.map((brand) => brand.slug),
+  );
+  const storeIds = await fetchIdsBySlug(
+    supabase,
+    "stores",
+    storeRows.map((store) => store.slug),
+  );
+
+  const validProducts = productRows
+    .map((product) => ({
+      slug: product.slug,
+      name: product.name,
+      description: product.description,
+      image_url: product.image_url,
+      category_id: categoryIds.get(product.categorySlug),
+      brand_id: brandIds.get(product.brandSlug),
+      is_popular: product.is_popular,
     }))
-    .filter((offer) => offer.product_id && offer.store_id);
+    .filter((product) => product.category_id && product.brand_id);
 
-  const offerResult = await supabase.from("offers").upsert(offers, {
-    onConflict: "product_id,store_id,offer_url",
+  const productsUpserted = await upsertRows({
+    supabase,
+    table: "products",
+    rows: validProducts,
+    onConflict: "slug",
+    select: "id, slug",
+    step: "upsert products",
   });
-  if (offerResult.error) throw offerResult.error;
+
+  const productIds = await fetchIdsBySlug(
+    supabase,
+    "products",
+    validProducts.map((product) => product.slug),
+  );
+
+  const offerRows = uniqueBy(
+    items
+      .filter((item) => item.offer.price !== null && item.offer.offerUrl)
+      .map((item) => ({
+        product_id: productIds.get(item.product.slug),
+        store_id: storeIds.get(item.offer.storeSlug),
+        price: item.offer.price,
+        currency: item.offer.currency,
+        offer_url: item.offer.offerUrl,
+        availability: item.offer.availability,
+        source_type: item.offer.sourceType,
+        external_id: item.offer.externalId,
+        is_active: true,
+        last_checked_at: item.offer.lastCheckedAt,
+      }))
+      .filter((offer) => offer.product_id && offer.store_id),
+    (offer) => `${offer.product_id}:${offer.store_id}:${offer.offer_url}`,
+  );
+
+  const offersUpserted = await upsertRows({
+    supabase,
+    table: "offers",
+    rows: offerRows,
+    onConflict: "product_id,store_id,offer_url",
+    select: "id",
+    step: "upsert offers",
+  });
+
+  const postImport = await Promise.all(
+    storeRows.map(async (store) => ({
+      store: store.slug,
+      ...(await fetchStoreOfferCounts(supabase, store.slug)),
+    })),
+  );
 
   return {
-    stores: stores.length,
-    products: validProducts.length,
-    offers: offers.length,
+    storesRead: storeRows.length,
+    categoriesRead: initialCategories.length,
+    brandsRead: brandRows.length,
+    productsRead: items.length,
+    offersRead: items.filter((item) => item.offer.price !== null && item.offer.offerUrl)
+      .length,
+    storesUpserted,
+    categoriesUpserted,
+    brandsUpserted,
+    productsUpserted,
+    offersUpserted,
+    skippedProducts: productRows.length - validProducts.length,
+    skippedOffers:
+      items.filter((item) => item.offer.price !== null && item.offer.offerUrl).length -
+      offerRows.length,
+    supabaseErrors,
+    environment: getSupabaseEnvironmentSummary(),
+    postImport,
   };
 }
 
 async function upsertStores(supabase: SupabaseClient, stores: StoreConfig[]) {
-  const result = await supabase.from("stores").upsert(
-    stores.map((store) => ({
+  return upsertRows({
+    supabase,
+    table: "stores",
+    rows: stores.map((store) => ({
       slug: store.slug,
       name: store.name,
       website_url: store.websiteUrl,
@@ -103,54 +221,251 @@ async function upsertStores(supabase: SupabaseClient, stores: StoreConfig[]) {
       is_active: true,
       scraping_enabled: true,
     })),
-    { onConflict: "slug" },
-  );
-
-  if (result.error) throw result.error;
+    onConflict: "slug",
+    select: "id, slug",
+    step: "upsert stores",
+  });
 }
 
 async function upsertCategories(supabase: SupabaseClient) {
-  const result = await supabase.from("categories").upsert(
-    initialCategories.map((category) => ({
+  return upsertRows({
+    supabase,
+    table: "categories",
+    rows: initialCategories.map((category) => ({
       slug: category.slug,
       name: category.name,
       description: category.description,
       icon_name: category.iconName,
       sort_order: category.sortOrder,
     })),
-    { onConflict: "slug" },
-  );
-
-  if (result.error) throw result.error;
+    onConflict: "slug",
+    select: "id, slug",
+    step: "upsert categories",
+  });
 }
 
-async function upsertBrands(supabase: SupabaseClient, items: NormalizedItem[]) {
-  const brandMap = new Map<string, string>();
+async function upsertBrands(
+  supabase: SupabaseClient,
+  brands: Array<{ slug: string; name: string }>,
+) {
+  return upsertRows({
+    supabase,
+    table: "brands",
+    rows: brands,
+    onConflict: "slug",
+    select: "id, slug",
+    step: "upsert brands",
+  });
+}
 
-  for (const item of items) {
-    brandMap.set(item.product.brandSlug, item.product.brandName);
+async function upsertRows({
+  supabase,
+  table,
+  rows,
+  onConflict,
+  select,
+  step,
+}: {
+  supabase: SupabaseClient;
+  table: string;
+  rows: Array<Record<string, unknown>>;
+  onConflict: string;
+  select: string;
+  step: string;
+}) {
+  if (rows.length === 0) return 0;
+
+  let affectedRows = 0;
+
+  for (const chunk of chunks(rows, 100)) {
+    const result = await supabase
+      .from(table)
+      .upsert(chunk, { onConflict })
+      .select(select);
+
+    if (result.error) throwSupabaseError(step, result.error);
+
+    affectedRows += result.data?.length ?? 0;
   }
 
-  const result = await supabase.from("brands").upsert(
-    Array.from(brandMap.entries()).map(([slug, name]) => ({ slug, name })),
-    { onConflict: "slug" },
-  );
+  if (affectedRows !== rows.length) {
+    throwSupabaseError(step, {
+      message: "Supabase no devolvio todas las filas esperadas despues del upsert.",
+      expectedRows: rows.length,
+      affectedRows,
+    });
+  }
 
-  if (result.error) throw result.error;
+  return affectedRows;
 }
 
-async function fetchIds(
+async function fetchIdsBySlug(
   supabase: SupabaseClient,
   table: "categories" | "brands" | "stores" | "products",
-  key: "slug",
+  slugs: string[],
 ) {
-  const result = await supabase.from(table).select(`id, ${key}`);
-  if (result.error) throw result.error;
+  const uniqueSlugs = Array.from(new Set(slugs)).filter(Boolean);
+  const ids = new Map<string, string>();
 
-  return new Map(
-    (result.data ?? []).map((row) => [
-      String(row[key as keyof typeof row]),
-      String(row.id),
-    ]),
-  );
+  if (uniqueSlugs.length === 0) return ids;
+
+  for (const chunk of chunks(uniqueSlugs, 100)) {
+    const result = await supabase
+      .from(table)
+      .select("id, slug")
+      .in("slug", chunk);
+
+    if (result.error) throwSupabaseError(`fetch ${table} ids`, result.error);
+
+    for (const row of (result.data ?? []) as IdRow[]) {
+      ids.set(row.slug, row.id);
+    }
+  }
+
+  const missing = uniqueSlugs.filter((slug) => !ids.has(slug));
+  if (missing.length > 0) {
+    throwSupabaseError(`fetch ${table} ids`, {
+      message: "No se pudieron leer IDs necesarios despues del upsert.",
+      missing: missing.slice(0, 20),
+      missingCount: missing.length,
+    });
+  }
+
+  return ids;
+}
+
+async function fetchStoreOfferCounts(
+  supabase: SupabaseClient,
+  storeSlug: StoreSlug,
+) {
+  const storeResult = await supabase
+    .from("stores")
+    .select("id, slug")
+    .eq("slug", storeSlug)
+    .single();
+
+  if (storeResult.error) {
+    throwSupabaseError(`verify store ${storeSlug}`, storeResult.error);
+  }
+
+  const totalResult = await supabase
+    .from("offers")
+    .select("id", { count: "exact", head: true })
+    .eq("store_id", storeResult.data.id);
+
+  if (totalResult.error) {
+    throwSupabaseError(`verify total offers ${storeSlug}`, totalResult.error);
+  }
+
+  const scrapedResult = await supabase
+    .from("offers")
+    .select("id, source_type", { count: "exact" })
+    .eq("store_id", storeResult.data.id)
+    .eq("source_type", "scraped");
+
+  if (scrapedResult.error) {
+    throwSupabaseError(`verify scraped offers ${storeSlug}`, scrapedResult.error);
+  }
+
+  return {
+    totalOffers: totalResult.count ?? 0,
+    scrapedOffers:
+      scrapedResult.count ??
+      ((scrapedResult.data ?? []) as OfferRow[]).filter(
+        (offer) => offer.source_type === "scraped",
+      ).length,
+  };
+}
+
+function getSupabaseEnvironment() {
+  loadEnvironment();
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (!supabaseUrl || !serviceRoleKey) {
+    throw new Error(
+      "Faltan NEXT_PUBLIC_SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY en .env.local.",
+    );
+  }
+
+  let projectHost: string;
+  try {
+    projectHost = new URL(supabaseUrl).host;
+  } catch {
+    throw new Error("NEXT_PUBLIC_SUPABASE_URL no es una URL valida.");
+  }
+
+  const serviceKeyType = describeServerKey(serviceRoleKey);
+
+  return {
+    supabaseUrl,
+    serviceRoleKey,
+    projectHost,
+    serviceKeyType,
+  };
+}
+
+function describeServerKey(key: string) {
+  if (key.startsWith("sb_publishable_")) {
+    throw new Error(
+      "SUPABASE_SERVICE_ROLE_KEY contiene una publishable key. Para importar necesitás la secret/service_role key del lado servidor.",
+    );
+  }
+
+  if (key.startsWith("sb_secret_")) {
+    return "supabase secret key";
+  }
+
+  const jwtPayload = decodeJwtPayload(key);
+  if (!jwtPayload) return "server key no reconocida";
+
+  if (jwtPayload.role !== "service_role") {
+    throw new Error(
+      `SUPABASE_SERVICE_ROLE_KEY no parece service_role. Rol detectado: ${String(jwtPayload.role ?? "desconocido")}.`,
+    );
+  }
+
+  return "legacy service_role jwt";
+}
+
+function decodeJwtPayload(key: string) {
+  const [, payload] = key.split(".");
+  if (!payload) return null;
+
+  try {
+    const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const json = Buffer.from(normalized, "base64").toString("utf8");
+    return JSON.parse(json) as { role?: string };
+  } catch {
+    return null;
+  }
+}
+
+function throwSupabaseError(step: string, error: unknown): never {
+  throw {
+    step,
+    supabaseError: error,
+  };
+}
+
+function uniqueBy<T>(items: T[], getKey: (item: T) => string) {
+  const map = new Map<string, T>();
+
+  for (const item of items) {
+    const key = getKey(item);
+    if (!map.has(key)) map.set(key, item);
+  }
+
+  return Array.from(map.values());
+}
+
+function chunks<T>(items: T[], size: number) {
+  const result: T[][] = [];
+
+  for (let index = 0; index < items.length; index += size) {
+    result.push(items.slice(index, index + size));
+  }
+
+  return result;
 }

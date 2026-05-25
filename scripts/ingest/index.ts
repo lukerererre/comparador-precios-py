@@ -75,9 +75,34 @@ async function main() {
 
     console.log("");
     console.log("Import finalizado:");
-    console.log(`- tiendas upsert: ${importResult.stores}`);
-    console.log(`- productos upsert: ${importResult.products}`);
-    console.log(`- ofertas upsert: ${importResult.offers}`);
+    console.log(`- proyecto Supabase: ${importResult.environment.projectHost}`);
+    console.log(`- key de escritura: ${importResult.environment.serviceKeyType}`);
+    console.log(`- productos leidos: ${importResult.productsRead}`);
+    console.log(`- ofertas leidas: ${importResult.offersRead}`);
+    console.log(
+      `- tiendas insertadas/actualizadas: ${importResult.storesUpserted}/${importResult.storesRead}`,
+    );
+    console.log(
+      `- categorias insertadas/actualizadas: ${importResult.categoriesUpserted}/${importResult.categoriesRead}`,
+    );
+    console.log(
+      `- marcas insertadas/actualizadas: ${importResult.brandsUpserted}/${importResult.brandsRead}`,
+    );
+    console.log(
+      `- productos insertados/actualizados: ${importResult.productsUpserted}`,
+    );
+    console.log(
+      `- ofertas insertadas/actualizadas: ${importResult.offersUpserted}`,
+    );
+    console.log(`- productos omitidos: ${importResult.skippedProducts}`);
+    console.log(`- ofertas omitidas/deduplicadas: ${importResult.skippedOffers}`);
+    console.log(`- errores Supabase: ${importResult.supabaseErrors}`);
+    console.log("- verificacion post-import:");
+    for (const store of importResult.postImport) {
+      console.log(
+        `  ${store.store}: ${store.totalOffers} ofertas totales (${store.scrapedOffers} scraped)`,
+      );
+    }
   }
 }
 
@@ -161,6 +186,23 @@ function parseLimit(value: string | boolean | undefined) {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  console.error(JSON.stringify(serializeError(error), null, 2));
   process.exitCode = 1;
 });
+
+function serializeError(error: unknown) {
+  if (error instanceof Error) {
+    return {
+      name: error.name,
+      message: error.message,
+    };
+  }
+
+  if (typeof error === "object" && error !== null) {
+    return error;
+  }
+
+  return {
+    message: String(error),
+  };
+}
