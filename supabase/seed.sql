@@ -50,10 +50,10 @@ on conflict (slug) do update set name = excluded.name;
 
 insert into stores (slug, name, website_url, trust_level)
 values
-  ('nissei', 'Nissei', 'https://www.nissei.com', 'alta'),
-  ('cellshop', 'Cellshop', 'https://www.cellshop.com.py', 'alta'),
-  ('tupi', 'Tupi', 'https://www.tupi.com.py', 'media'),
-  ('tecnolandia', 'Tecnolandia', 'https://example.com/tecnolandia', 'sin_verificar')
+  ('nissei', 'Nissei', 'https://www.nissei.com', 'alta'::trust_level),
+  ('cellshop', 'Cellshop', 'https://www.cellshop.com.py', 'alta'::trust_level),
+  ('tupi', 'Tupi', 'https://www.tupi.com.py', 'media'::trust_level),
+  ('tecnolandia', 'Tecnolandia', 'https://example.com/tecnolandia', 'sin_verificar'::trust_level)
 on conflict (slug) do update set
   name = excluded.name,
   website_url = excluded.website_url,
@@ -210,7 +210,15 @@ with refs as (
     (select id from stores where slug = 'tecnolandia') as tecnolandia_id
 )
 insert into offers (product_id, store_id, price, currency, offer_url, availability, source_type, last_checked_at)
-select offer_values.*
+select
+  offer_values.product_id,
+  offer_values.store_id,
+  offer_values.price,
+  offer_values.currency,
+  offer_values.offer_url,
+  offer_values.availability::offer_availability,
+  offer_values.source_type::offer_source_type,
+  offer_values.last_checked_at
 from refs
 cross join lateral
   (values
