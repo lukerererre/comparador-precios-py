@@ -1,36 +1,52 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# PreciosParaguay
 
-## Getting Started
+Comparador de precios de tecnología para Paraguay construido con Next.js, TypeScript, Tailwind CSS y Supabase. La primera versión usa carga manual desde `/admin`; no incluye scraping automático, usuarios, historial ni alertas.
 
-First, run the development server:
+## Stack
+
+- Next.js App Router
+- TypeScript
+- Tailwind CSS
+- Supabase
+- Vercel
+
+## Ejecutar localmente
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+La app funciona con datos demo tecnológicos si no hay variables de Supabase.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Variables de entorno
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Copiar `.env.example` a `.env.local` y completar:
 
-## Learn More
+```bash
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+ADMIN_USERNAME=
+ADMIN_PASSWORD=
+```
 
-To learn more about Next.js, take a look at the following resources:
+`ADMIN_USERNAME` y `ADMIN_PASSWORD` activan autenticación HTTP Basic para `/admin`. `SUPABASE_SERVICE_ROLE_KEY` habilita escrituras desde el panel admin.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Supabase
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+1. Crear un proyecto en Supabase.
+2. Ejecutar `supabase/schema.sql` en el SQL editor.
+3. Ejecutar `supabase/seed.sql` para datos iniciales.
+4. Cargar las variables de entorno en `.env.local` y también en Vercel.
 
-## Deploy on Vercel
+Tablas incluidas:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+- `stores`
+- `products`
+- `categories`
+- `brands`
+- `offers`
+- `clicks`
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+La estructura ya deja campos para futuro scraping (`source_type`, `external_id`, `scraping_enabled`, `scraping_config`), historial de precios y alertas sin cambiar la navegación principal.

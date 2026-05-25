@@ -1,0 +1,328 @@
+import { cache } from "react";
+
+import {
+  brands as mockBrands,
+  categories as mockCategories,
+  offers as mockOffers,
+  products as mockProducts,
+  stores as mockStores,
+} from "@/lib/mock-data";
+import { getSupabasePublicClient } from "@/lib/supabase/server";
+import type {
+  Availability,
+  Brand,
+  Category,
+  Currency,
+  Offer,
+  Product,
+  ProductFilters,
+  SourceType,
+  Store,
+  TrustLevel,
+} from "@/lib/types";
+import { productMatchesFilters, sortProducts } from "@/lib/format";
+
+type SupabaseCategoryRow = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  icon_name: string | null;
+  sort_order: number | null;
+};
+
+type SupabaseBrandRow = {
+  id: string;
+  slug: string;
+  name: string;
+  logo_url: string | null;
+};
+
+type SupabaseStoreRow = {
+  id: string;
+  slug: string;
+  name: string;
+  logo_url: string | null;
+  website_url: string | null;
+  trust_level: TrustLevel;
+  is_active: boolean | null;
+};
+
+type SupabaseRelation<T> = T | T[] | null | undefined;
+
+type SupabaseOfferRow = {
+  id: string;
+  product_id: string;
+  store_id: string;
+  price: number | string;
+  currency: Currency;
+  offer_url: string;
+  availability: Availability;
+  source_type: SourceType | null;
+  last_checked_at: string | null;
+  created_at: string;
+  stores?: SupabaseRelation<SupabaseStoreRow>;
+};
+
+type SupabaseProductRow = {
+  id: string;
+  slug: string;
+  name: string;
+  description: string | null;
+  image_url: string | null;
+  category_id: string;
+  brand_id: string;
+  is_popular: boolean | null;
+  categories?: SupabaseRelation<SupabaseCategoryRow>;
+  brands?: SupabaseRelation<SupabaseBrandRow>;
+  offers?: SupabaseOfferRow[] | null;
+};
+
+function firstRelation<T>(value: SupabaseRelation<T>) {
+  if (Array.isArray(value)) {
+    return value[0];
+  }
+
+  return value ?? undefined;
+}
+
+function mapCategory(row: SupabaseCategoryRow): Category {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    iconName: row.icon_name,
+    sortOrder: row.sort_order ?? 0,
+  };
+}
+
+function mapBrand(row: SupabaseBrandRow): Brand {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    logoUrl: row.logo_url,
+  };
+}
+
+function mapStore(row: SupabaseStoreRow): Store {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    logoUrl: row.logo_url,
+    websiteUrl: row.website_url,
+    trustLevel: row.trust_level,
+    isActive: row.is_active ?? true,
+  };
+}
+
+function mapOffer(row: SupabaseOfferRow): Offer {
+  const store = firstRelation(row.stores);
+
+  return {
+    id: row.id,
+    productId: row.product_id,
+    storeId: row.store_id,
+    price: Number(row.price),
+    currency: row.currency,
+    offerUrl: row.offer_url,
+    availability: row.availability,
+    sourceType: row.source_type ?? "manual",
+    lastCheckedAt: row.last_checked_at,
+    createdAt: row.created_at,
+    store: store ? mapStore(store) : undefined,
+  };
+}
+
+function mapProduct(row: SupabaseProductRow): Product {
+  const category = firstRelation(row.categories);
+  const brand = firstRelation(row.brands);
+
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    description: row.description,
+    imageUrl:
+      row.image_url ??
+      "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=900&q=80",
+    categoryId: row.category_id,
+    brandId: row.brand_id,
+    isPopular: row.is_popular ?? false,
+    category: category ? mapCategory(category) : undefined,
+    brand: brand ? mapBrand(brand) : undefined,
+    offers: row.offers?.map(mapOffer) ?? [],
+  };
+}
+
+export const getCategories = cache(async (): Promise<Category[]> => {
+  const supabase = getSupabasePublicClient();
+
+  if (!supabase) {
+    return mockCategories;
+  }
+
+  const { data, error } = await supabase
+    .from("categories")
+    .select("id, slug, name, description, icon_name, sort_order")
+    .order("sort_order", { ascending: true });
+
+  if (error || !data) {
+    return mockCategories;
+  }
+
+  return (data as unknown as SupabaseCategoryRow[]).map(mapCategory);
+});
+
+export const getBrands = cache(async (): Promise<Brand[]> => {
+  const supabase = getSupabasePublicClient();
+
+  if (!supabase) {
+    return mockBrands;
+  }
+
+  const { data, error } = await supabase
+    .from("brands")
+    .select("id, slug, name, logo_url")
+    .order("name", { ascending: true });
+
+  if (error || !data) {
+    return mockBrands;
+  }
+
+  return (data as unknown as SupabaseBrandRow[]).map(mapBrand);
+});
+
+export const getStores = cache(async (): Promise<Store[]> => {
+  const supabase = getSupabasePublicClient();
+
+  if (!supabase) {
+    return mockStores;
+  }
+
+  const { data, error } = await supabase
+    .from("stores")
+    .select("id, slug, name, logo_url, website_url, trust_level, is_active")
+    .eq("is_active", true)
+    .order("name", { ascending: true });
+
+  if (error || !data) {
+    return mockStores;
+  }
+
+  return (data as unknown as SupabaseStoreRow[]).map(mapStore);
+});
+
+export const getProducts = cache(async (): Promise<Product[]> => {
+  const supabase = getSupabasePublicClient();
+
+  if (!supabase) {
+    return mockProducts;
+  }
+
+  const { data, error } = await supabase
+    .from("products")
+    .select(
+      `
+      id,
+      slug,
+      name,
+      description,
+      image_url,
+      category_id,
+      brand_id,
+      is_popular,
+      categories(id, slug, name, description, icon_name, sort_order),
+      brands(id, slug, name, logo_url),
+      offers(
+        id,
+        product_id,
+        store_id,
+        price,
+        currency,
+        offer_url,
+        availability,
+        source_type,
+        last_checked_at,
+        created_at,
+        stores(id, slug, name, logo_url, website_url, trust_level, is_active)
+      )
+    `,
+    )
+    .eq("offers.is_active", true)
+    .order("name", { ascending: true });
+
+  if (error || !data) {
+    return mockProducts;
+  }
+
+  return (data as unknown as SupabaseProductRow[]).map(mapProduct);
+});
+
+export async function getPopularProducts() {
+  const products = await getProducts();
+  return products.filter((product) => product.isPopular).slice(0, 4);
+}
+
+export async function searchProducts(filters: ProductFilters) {
+  const products = await getProducts();
+  return sortProducts(
+    products.filter((product) => productMatchesFilters(product, filters)),
+    filters.sort,
+    filters,
+  );
+}
+
+export async function getProductBySlug(slug: string) {
+  const products = await getProducts();
+  return products.find((product) => product.slug === slug) ?? null;
+}
+
+export async function getStoreBySlug(slug: string) {
+  const stores = await getStores();
+  return stores.find((store) => store.slug === slug) ?? null;
+}
+
+export async function getOffersByStoreSlug(slug: string) {
+  const products = await getProducts();
+
+  return products.flatMap((product) =>
+    (product.offers ?? [])
+      .filter((offer) => offer.store?.slug === slug)
+      .map((offer) => ({ ...offer, product })),
+  );
+}
+
+export async function getOfferById(id: string) {
+  const supabase = getSupabasePublicClient();
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from("offers")
+      .select(
+        `
+        id,
+        product_id,
+        store_id,
+        price,
+        currency,
+        offer_url,
+        availability,
+        source_type,
+        last_checked_at,
+        created_at,
+        stores(id, slug, name, logo_url, website_url, trust_level, is_active)
+      `,
+      )
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!error && data) {
+      return mapOffer(data as unknown as SupabaseOfferRow);
+    }
+  }
+
+  return mockOffers.find((offer) => offer.id === id) ?? null;
+}
