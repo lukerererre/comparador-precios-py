@@ -58,6 +58,19 @@ export type NormalizedProduct = {
   imageUrl: string | null;
 };
 
+export type ProductMatchIdentity = {
+  exactKey: string;
+  variantKey: string;
+  exactSlug: string;
+  modelKey: string;
+  colors: string[];
+  storage: string[];
+  ram: string[];
+  connectivity: string[];
+  sim: string[];
+  accessorySpecs: string[];
+};
+
 export type NormalizedOffer = {
   productSlug: string;
   storeSlug: StoreSlug;
@@ -76,8 +89,29 @@ export type NormalizedItem = {
   normalizedName: string;
   warnings: string[];
   duplicateColorKey: string;
+  match: ProductMatchIdentity;
   product: NormalizedProduct;
   offer: NormalizedOffer;
+};
+
+export type ExactDuplicateGroup = {
+  key: string;
+  count: number;
+  store: StoreSlug;
+  productName: string;
+  price: number | null;
+  offerUrl: string | null;
+};
+
+export type NormalizationDiagnostics = {
+  productsRead: number;
+  offersRead: number;
+  exactDuplicateGroups: ExactDuplicateGroup[];
+};
+
+export type NormalizationResult = {
+  items: NormalizedItem[];
+  diagnostics: NormalizationDiagnostics;
 };
 
 export type AdapterStatus = "ok" | "pending" | "blocked" | "error";
@@ -106,10 +140,40 @@ export type StoreReport = {
   status: AdapterStatus;
   productsFound: number;
   offersFound: number;
+  productsRead: number;
+  offersRead: number;
+  exactDuplicatesWithinStore: number;
   categoriesVisited: CategoryVisit[];
   examples: NormalizedItem[];
   errors: string[];
   warnings: string[];
+};
+
+export type ProductMatchReport = {
+  productsRead: number;
+  offersRead: number;
+  productsNewDetected: number;
+  productsMatchingExisting: number;
+  possibleDoubtfulMatches: number;
+  exactDuplicatesWithinStore: number;
+  productsWithOffersFromMultipleStores: number;
+  exactDuplicateGroups: ExactDuplicateGroup[];
+  matchedProducts: Array<{
+    incomingName: string;
+    incomingSlug: string;
+    existingName: string;
+    existingSlug: string;
+    matchKey: string;
+  }>;
+  doubtfulMatches: Array<{
+    incomingName: string;
+    incomingSlug: string;
+    existingName: string;
+    existingSlug: string;
+    reason: "color_conflict" | "missing_color" | "variant_conflict";
+    incomingColors: string[];
+    existingColors: string[];
+  }>;
 };
 
 export type IngestReport = {
@@ -122,12 +186,20 @@ export type IngestReport = {
   totals: {
     productsFound: number;
     offersFound: number;
+    productsRead: number;
+    offersRead: number;
     errors: number;
     warnings: number;
     possibleDuplicates: number;
+    exactDuplicatesWithinStore: number;
+    productsNewDetected: number;
+    productsMatchingExisting: number;
+    possibleDoubtfulMatches: number;
+    productsWithOffersFromMultipleStores: number;
     productsWithoutPrice: number;
     productsWithoutUrl: number;
   };
+  matching: ProductMatchReport;
   possibleDuplicates: Array<{
     key: string;
     products: string[];

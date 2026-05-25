@@ -1,6 +1,8 @@
 import type {
   CategorySlug,
   NormalizedItem,
+  NormalizationResult,
+  ProductMatchIdentity,
   RawScrapedItem,
 } from "./types";
 
@@ -255,7 +257,7 @@ export function normalizeProductName(value: string) {
   };
 }
 
-export function slugify(value: string) {
+export function slugify(value: string, maxLength = 120) {
   return normalizeNameForSlug(value)
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -263,7 +265,8 @@ export function slugify(value: string) {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .replace(/-{2,}/g, "-")
-    .slice(0, 120);
+    .slice(0, maxLength)
+    .replace(/-+$/g, "");
 }
 
 export function parsePrice(value: string | undefined) {
@@ -349,7 +352,12 @@ export function normalizeRawItem(raw: RawScrapedItem): NormalizedItem | null {
   const brandName = detectBrand(name);
   const price = raw.price ?? parsePrice(raw.description);
   const lastCheckedAt = new Date().toISOString();
-  const productSlug = slugify(name);
+  const match = buildProductMatchIdentity({
+    name,
+    brandName,
+    categorySlug,
+  });
+  const productSlug = match.exactSlug;
   const warnings = [...normalizedProduct.warnings];
 
   if (price === null) warnings.push("missing_price");
@@ -361,6 +369,7 @@ export function normalizeRawItem(raw: RawScrapedItem): NormalizedItem | null {
     normalizedName: name,
     warnings,
     duplicateColorKey: `${categorySlug}:${slugify(brandName)}:${normalizedProduct.duplicateColorKey}`,
+    match,
     product: {
       slug: productSlug,
       name,
@@ -389,7 +398,17 @@ export function normalizeItems(
   limit: number,
   category?: CategorySlug,
 ) {
+  return normalizeItemsWithDiagnostics(rawItems, limit, category).items;
+}
+
+export function normalizeItemsWithDiagnostics(
+  rawItems: RawScrapedItem[],
+  limit: number,
+  category?: CategorySlug,
+): NormalizationResult {
   const seen = new Set<string>();
+  const duplicateMap = new Map<string, NormalizedItem[]>();
+  const candidates: NormalizedItem[] = [];
   const normalized: NormalizedItem[] = [];
 
   for (const raw of rawItems) {
@@ -397,7 +416,13 @@ export function normalizeItems(
     if (!item) continue;
     if (category && item.product.categorySlug !== category) continue;
 
-    const key = `${item.offer.storeSlug}:${item.product.slug}:${item.offer.offerUrl ?? ""}`;
+    candidates.push(item);
+    const duplicateKey = exactOfferDuplicateKey(item);
+    const duplicates = duplicateMap.get(duplicateKey) ?? [];
+    duplicates.push(item);
+    duplicateMap.set(duplicateKey, duplicates);
+
+    const key = `${item.offer.storeSlug}:${item.match.exactKey}:${item.offer.offerUrl ?? ""}:${item.offer.price ?? ""}`;
     if (seen.has(key)) continue;
 
     seen.add(key);
@@ -405,7 +430,89 @@ export function normalizeItems(
     if (normalized.length >= limit) break;
   }
 
-  return normalized;
+  return {
+    items: normalized,
+    diagnostics: {
+      productsRead: candidates.length,
+      offersRead: candidates.filter(
+        (item) => item.offer.price !== null && item.offer.offerUrl,
+      ).length,
+      exactDuplicateGroups: Array.from(duplicateMap.entries())
+        .filter(([, items]) => items.length > 1)
+        .map(([key, items]) => ({
+          key,
+          count: items.length,
+          store: items[0].offer.storeSlug,
+          productName: items[0].product.name,
+          price: items[0].offer.price,
+          offerUrl: items[0].offer.offerUrl,
+        })),
+    },
+  };
+}
+
+export function buildProductMatchIdentity({
+  name,
+  brandName,
+  categorySlug,
+}: {
+  name: string;
+  brandName: string;
+  categorySlug: CategorySlug;
+}): ProductMatchIdentity {
+  const source = stripDiacritics(name).toLowerCase();
+  const colors = extractColors(source);
+  const storage = extractStorage(source, categorySlug);
+  const ram = extractRam(source, categorySlug);
+  const connectivity = extractConnectivity(source);
+  const sim = extractSim(source);
+  const accessorySpecs =
+    categorySlug === "accesorios" ? extractAccessorySpecs(source) : [];
+  const modelKey = buildModelKey({
+    source,
+    brandName,
+    categorySlug,
+    colors,
+    storage,
+    ram,
+    connectivity,
+    sim,
+    accessorySpecs,
+  });
+  const exactParts = [
+    categorySlug,
+    slugify(brandName),
+    modelKey,
+    `ram:${ram.join("+") || "none"}`,
+    `storage:${storage.join("+") || "none"}`,
+    `net:${connectivity.join("+") || "none"}`,
+    `sim:${sim.join("+") || "none"}`,
+    `color:${colors.join("+") || "none"}`,
+    `spec:${accessorySpecs.join("+") || "none"}`,
+  ];
+  const variantParts = [
+    categorySlug,
+    slugify(brandName),
+    modelKey,
+    `ram:${ram.join("+") || "none"}`,
+    `storage:${storage.join("+") || "none"}`,
+    `net:${connectivity.join("+") || "none"}`,
+    `sim:${sim.join("+") || "none"}`,
+    `spec:${accessorySpecs.join("+") || "none"}`,
+  ];
+
+  return {
+    exactKey: exactParts.join("|"),
+    variantKey: variantParts.join("|"),
+    exactSlug: slugify(exactParts.join(" "), 220),
+    modelKey,
+    colors,
+    storage,
+    ram,
+    connectivity,
+    sim,
+    accessorySpecs,
+  };
 }
 
 function decodeHtml(value: string) {
@@ -561,4 +668,221 @@ function buildColorDuplicateKey(value: string) {
       .replace(/\s+/g, " ")
       .trim(),
   );
+}
+
+function exactOfferDuplicateKey(item: NormalizedItem) {
+  return [
+    item.offer.storeSlug,
+    item.match.exactKey,
+    item.offer.offerUrl ?? "no-url",
+    item.offer.price ?? "no-price",
+  ].join("|");
+}
+
+const colorAliases: Array<{ canonical: string; aliases: string[] }> = [
+  { canonical: "black", aliases: ["black", "negro", "negra"] },
+  { canonical: "white", aliases: ["white", "blanco", "blanca"] },
+  { canonical: "blue", aliases: ["blue", "azul", "marino", "ultramarine"] },
+  { canonical: "purple", aliases: ["purple", "purpura", "violeta", "violet"] },
+  { canonical: "pink", aliases: ["pink", "rosa", "rose"] },
+  { canonical: "gray", aliases: ["gray", "grey", "gris", "grafito", "graphite"] },
+  { canonical: "silver", aliases: ["silver", "plateado"] },
+  { canonical: "gold", aliases: ["gold", "dorado"] },
+  { canonical: "green", aliases: ["green", "verde"] },
+  { canonical: "red", aliases: ["red", "rojo", "roja"] },
+  { canonical: "yellow", aliases: ["yellow", "amarillo", "amarilla"] },
+  { canonical: "orange", aliases: ["orange", "naranja"] },
+  { canonical: "titanium", aliases: ["titanium", "titanio"] },
+  { canonical: "natural", aliases: ["natural"] },
+  { canonical: "midnight", aliases: ["midnight"] },
+  { canonical: "starlight", aliases: ["starlight"] },
+];
+
+function extractColors(source: string) {
+  const colors = new Set<string>();
+
+  for (const color of colorAliases) {
+    if (
+      color.aliases.some((alias) =>
+        new RegExp(`\\b${escapeRegExp(alias)}\\b`, "i").test(source),
+      )
+    ) {
+      colors.add(color.canonical);
+    }
+  }
+
+  return Array.from(colors).sort();
+}
+
+function extractStorage(source: string, categorySlug: CategorySlug) {
+  const values = new Set<string>();
+
+  for (const match of source.matchAll(/\b(\d+)\s*(tb|gb)\b/gi)) {
+    const amount = Number(match[1]);
+    const unit = match[2].toLowerCase();
+    if (unit === "tb") {
+      values.add(`${amount}tb`);
+      continue;
+    }
+
+    if (categorySlug === "accesorios") {
+      if (/\b(pendrive|memoria|ssd|hdd|sd|microsd|flash|disco)\b/i.test(source)) {
+        values.add(`${amount}gb`);
+      }
+      continue;
+    }
+
+    if (amount >= 32) values.add(`${amount}gb`);
+  }
+
+  return Array.from(values).sort(sortSpecValues);
+}
+
+function extractRam(source: string, categorySlug: CategorySlug) {
+  if (categorySlug === "accesorios") return [];
+
+  const values = new Set<string>();
+
+  for (const match of source.matchAll(/\b(\d+)\s*gb\s*\/\s*(\d+)\s*(gb|tb)\b/gi)) {
+    values.add(`${Number(match[1])}gb`);
+  }
+
+  for (const match of source.matchAll(/\b(\d+)\s*gb\s*(?:ram|memoria ram)\b/gi)) {
+    values.add(`${Number(match[1])}gb`);
+  }
+
+  return Array.from(values).sort(sortSpecValues);
+}
+
+function extractConnectivity(source: string) {
+  const values = new Set<string>();
+  if (/\b5g\b/i.test(source)) values.add("5g");
+  if (/\b4g\b/i.test(source)) values.add("4g");
+  if (/\blte\b/i.test(source)) values.add("lte");
+  if (/\bwifi\b|\bwi-fi\b/i.test(source)) values.add("wifi");
+  return Array.from(values).sort();
+}
+
+function extractSim(source: string) {
+  const values = new Set<string>();
+  if (/\bdual\s*sim\b/i.test(source)) values.add("dual-sim");
+  if (/\bsingle\s*sim\b/i.test(source)) values.add("single-sim");
+  if (/\besim\b|\be-sim\b/i.test(source)) values.add("esim");
+  return Array.from(values).sort();
+}
+
+function extractAccessorySpecs(source: string) {
+  const specs = new Set<string>();
+
+  for (const match of source.matchAll(/\b(\d+)\s*w\b/gi)) {
+    specs.add(`${Number(match[1])}w`);
+  }
+  for (const match of source.matchAll(/\b(\d+)\s*(hz|mah|mm|cm|m)\b/gi)) {
+    specs.add(`${Number(match[1])}${match[2].toLowerCase()}`);
+  }
+
+  const connectors = [
+    "usb-c",
+    "usb c",
+    "type c",
+    "tipo c",
+    "lightning",
+    "micro usb",
+    "hdmi",
+    "displayport",
+    "bluetooth",
+    "inalambrico",
+    "wireless",
+  ];
+
+  for (const connector of connectors) {
+    if (new RegExp(`\\b${escapeRegExp(connector)}\\b`, "i").test(source)) {
+      specs.add(slugify(connector));
+    }
+  }
+
+  return Array.from(specs).sort(sortSpecValues);
+}
+
+function buildModelKey({
+  source,
+  brandName,
+  categorySlug,
+  colors,
+  storage,
+  ram,
+  connectivity,
+  sim,
+  accessorySpecs,
+}: {
+  source: string;
+  brandName: string;
+  categorySlug: CategorySlug;
+  colors: string[];
+  storage: string[];
+  ram: string[];
+  connectivity: string[];
+  sim: string[];
+  accessorySpecs: string[];
+}) {
+  let value = ` ${source} `;
+  const removals = [
+    brandName,
+    ...colors,
+    ...storage,
+    ...ram,
+    ...connectivity,
+    ...sim,
+    ...accessorySpecs,
+    "celular",
+    "smartphone",
+    "telefono",
+    "telefono celular",
+    "dual sim",
+    "single sim",
+    "global",
+    "latam",
+    "wifi",
+    "wi-fi",
+    "lte",
+    "5g",
+    "4g",
+    "gb",
+    "tb",
+  ];
+
+  for (const removal of removals) {
+    if (!removal) continue;
+    value = value.replace(new RegExp(`\\b${escapeRegExp(removal)}\\b`, "gi"), " ");
+  }
+
+  value = value
+    .replace(/\b\d+\s*gb\s*\/\s*\d+\s*(gb|tb)\b/gi, " ")
+    .replace(/\b\d+\s*(gb|tb|w|hz|mah|mm|cm|m)\b/gi, " ")
+    .replace(/\b(black|negro|negra|white|blanco|blanca|blue|azul|marino|silver|gris|gray|grey|graphite|grafito|purple|purpura|violeta|violet|pink|rosa|rose|gold|dorado|verde|green|red|rojo|roja|amarillo|amarilla|yellow|orange|naranja|titanium|titanio|natural|midnight|starlight|ultramarine)\b/gi, " ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+  const tokens = value
+    .split(/\s+/)
+    .filter((token) => token.length > 1 || /\d/.test(token));
+
+  if (categorySlug === "accesorios") {
+    return slugify(tokens.join(" "));
+  }
+
+  return slugify(tokens.slice(0, 10).join(" "));
+}
+
+function sortSpecValues(left: string, right: string) {
+  return specValue(left) - specValue(right) || left.localeCompare(right);
+}
+
+function specValue(value: string) {
+  const match = value.match(/^(\d+)/);
+  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

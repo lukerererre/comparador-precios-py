@@ -1,7 +1,8 @@
 import { cellshopAdapter } from "./adapters/cellshop";
 import { nisseiAdapter } from "./adapters/nissei";
 import { tupiAdapter } from "./adapters/tupi";
-import { normalizeItems } from "./normalize";
+import { buildProductMatchReport } from "./matching";
+import { normalizeItemsWithDiagnostics } from "./normalize";
 import { buildReport, printReport, writeReports } from "./report";
 import { getAdminClient, importItems } from "./supabase";
 import type {
@@ -10,6 +11,7 @@ import type {
   IngestMode,
   IngestOptions,
   NormalizedItem,
+  NormalizationDiagnostics,
   StoreReport,
   StoreSlug,
 } from "./types";
@@ -34,39 +36,66 @@ async function main() {
 
   const storeReports: StoreReport[] = [];
   const allItems: NormalizedItem[] = [];
+  const allDiagnostics: NormalizationDiagnostics = {
+    productsRead: 0,
+    offersRead: 0,
+    exactDuplicateGroups: [],
+  };
 
   for (const adapter of selectedAdapters) {
     const result = await adapter.scrape(options);
-    const normalized = normalizeItems(result.rawItems, options.limit, options.category);
-    allItems.push(...normalized);
+    const normalized = normalizeItemsWithDiagnostics(
+      result.rawItems,
+      options.limit,
+      options.category,
+    );
+    allItems.push(...normalized.items);
+    allDiagnostics.productsRead += normalized.diagnostics.productsRead;
+    allDiagnostics.offersRead += normalized.diagnostics.offersRead;
+    allDiagnostics.exactDuplicateGroups.push(
+      ...normalized.diagnostics.exactDuplicateGroups,
+    );
     storeReports.push({
       store: adapter.store.slug,
       status: result.status,
-      productsFound: normalized.length,
-      offersFound: normalized.filter(
+      productsFound: normalized.items.length,
+      offersFound: normalized.items.filter(
         (item) => item.offer.price !== null && item.offer.offerUrl,
       ).length,
+      productsRead: normalized.diagnostics.productsRead,
+      offersRead: normalized.diagnostics.offersRead,
+      exactDuplicatesWithinStore:
+        normalized.diagnostics.exactDuplicateGroups.reduce(
+          (total, group) => total + group.count - 1,
+          0,
+        ),
       categoriesVisited: result.categoriesVisited,
-      examples: normalized.slice(0, 5),
+      examples: normalized.items.slice(0, 5),
       errors: result.errors,
       warnings: result.warnings,
     });
   }
 
   const limitedItems = allItems;
+  const supabase = getAdminClient();
+  const matching = await buildProductMatchReport({
+    supabase,
+    items: limitedItems,
+    diagnostics: allDiagnostics,
+  });
   const report = buildReport({
     mode: options.mode,
     confirm: options.confirm,
     limit: options.limit,
     stores: storeReports,
     items: limitedItems,
+    matching,
   });
 
   await writeReports(report, limitedItems);
   printReport(report);
 
   if (options.mode === "import") {
-    const supabase = getAdminClient();
     const importResult = await importItems({
       supabase,
       stores: selectedAdapters.map((adapter) => adapter.store),

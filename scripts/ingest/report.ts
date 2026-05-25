@@ -5,6 +5,7 @@ import type {
   IngestMode,
   IngestReport,
   NormalizedItem,
+  ProductMatchReport,
   StoreReport,
 } from "./types";
 
@@ -16,12 +17,14 @@ export function buildReport({
   limit,
   stores,
   items,
+  matching,
 }: {
   mode: IngestMode;
   confirm: boolean;
   limit: number;
   stores: StoreReport[];
   items: NormalizedItem[];
+  matching: ProductMatchReport;
 }): IngestReport {
   const duplicateMap = new Map<string, NormalizedItem[]>();
 
@@ -55,12 +58,21 @@ export function buildReport({
       productsFound: items.length,
       offersFound: items.filter((item) => item.offer.price && item.offer.offerUrl)
         .length,
+      productsRead: matching.productsRead,
+      offersRead: matching.offersRead,
       errors: stores.reduce((total, store) => total + store.errors.length, 0),
       warnings: stores.reduce((total, store) => total + store.warnings.length, 0),
       possibleDuplicates: possibleDuplicates.length,
+      exactDuplicatesWithinStore: matching.exactDuplicatesWithinStore,
+      productsNewDetected: matching.productsNewDetected,
+      productsMatchingExisting: matching.productsMatchingExisting,
+      possibleDoubtfulMatches: matching.possibleDoubtfulMatches,
+      productsWithOffersFromMultipleStores:
+        matching.productsWithOffersFromMultipleStores,
       productsWithoutPrice: productsWithoutPrice.length,
       productsWithoutUrl: productsWithoutUrl.length,
     },
+    matching,
     possibleDuplicates,
     productsWithoutPrice,
     productsWithoutUrl,
@@ -90,6 +102,7 @@ export async function writeReports(report: IngestReport, items: NormalizedItem[]
         limit: report.limit,
         stores: [storeReport],
         items: storeItems,
+        matching: filterMatchingReport(report.matching, storeItems, storeReport),
       });
 
       await mkdir(storeDir, { recursive: true });
@@ -114,6 +127,11 @@ export function printReport(report: IngestReport) {
     console.log(`Tienda: ${store.store} [${store.status}]`);
     console.log(`- productos encontrados: ${store.productsFound}`);
     console.log(`- ofertas encontradas: ${store.offersFound}`);
+    console.log(`- productos leidos: ${store.productsRead}`);
+    console.log(`- ofertas leidas: ${store.offersRead}`);
+    console.log(
+      `- duplicados exactos en tienda: ${store.exactDuplicatesWithinStore}`,
+    );
     console.log(
       `- categorias recorridas: ${formatVisitedCategories(
         store.categoriesVisited,
@@ -139,9 +157,22 @@ export function printReport(report: IngestReport) {
   console.log("Totales:");
   console.log(`- productos: ${report.totals.productsFound}`);
   console.log(`- ofertas validas: ${report.totals.offersFound}`);
+  console.log(`- productos leidos: ${report.totals.productsRead}`);
+  console.log(`- ofertas leidas: ${report.totals.offersRead}`);
+  console.log(`- productos nuevos detectados: ${report.totals.productsNewDetected}`);
   console.log(
-    `- posibles duplicados por color: ${report.totals.possibleDuplicates}`,
+    `- productos que matchearian existentes: ${report.totals.productsMatchingExisting}`,
   );
+  console.log(
+    `- posibles matches dudosos: ${report.totals.possibleDoubtfulMatches}`,
+  );
+  console.log(
+    `- duplicados exactos dentro de la misma tienda: ${report.totals.exactDuplicatesWithinStore}`,
+  );
+  console.log(
+    `- productos con ofertas de mas de una tienda: ${report.totals.productsWithOffersFromMultipleStores}`,
+  );
+  console.log(`- posibles variantes por color: ${report.totals.possibleDuplicates}`);
   console.log(`- productos sin precio: ${report.totals.productsWithoutPrice}`);
   console.log(`- productos sin URL: ${report.totals.productsWithoutUrl}`);
   console.log("- reportes: data/import/latest-report.json");
@@ -162,6 +193,13 @@ function productsCsv(items: NormalizedItem[]) {
       "original_name",
       "normalized_name",
       "slug",
+      "match_exact_key",
+      "match_variant_key",
+      "colors",
+      "ram",
+      "storage",
+      "connectivity",
+      "sim",
       "brand",
       "category",
       "price",
@@ -175,6 +213,13 @@ function productsCsv(items: NormalizedItem[]) {
       item.originalName,
       item.normalizedName,
       item.product.slug,
+      item.match.exactKey,
+      item.match.variantKey,
+      item.match.colors.join("|"),
+      item.match.ram.join("|"),
+      item.match.storage.join("|"),
+      item.match.connectivity.join("|"),
+      item.match.sim.join("|"),
       item.product.brandName,
       item.product.categorySlug,
       String(item.offer.price ?? ""),
@@ -231,4 +276,33 @@ function formatVisitedCategories(categories: StoreReport["categoriesVisited"]) {
   return Array.from(grouped.entries())
     .map(([category, count]) => `${category} (${count})`)
     .join(", ");
+}
+
+function filterMatchingReport(
+  matching: ProductMatchReport,
+  storeItems: NormalizedItem[],
+  storeReport: StoreReport,
+): ProductMatchReport {
+  const slugs = new Set(storeItems.map((item) => item.product.slug));
+  const duplicateGroups = matching.exactDuplicateGroups.filter((group) =>
+    storeItems.some(
+      (item) =>
+        item.offer.storeSlug === group.store &&
+        item.product.name === group.productName,
+    ),
+  );
+
+  return {
+    ...matching,
+    productsRead: storeReport.productsRead,
+    offersRead: storeReport.offersRead,
+    exactDuplicatesWithinStore: storeReport.exactDuplicatesWithinStore,
+    exactDuplicateGroups: duplicateGroups,
+    matchedProducts: matching.matchedProducts.filter((match) =>
+      slugs.has(match.incomingSlug),
+    ),
+    doubtfulMatches: matching.doubtfulMatches.filter((match) =>
+      slugs.has(match.incomingSlug),
+    ),
+  };
 }

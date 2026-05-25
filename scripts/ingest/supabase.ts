@@ -2,8 +2,13 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { config as loadDotenv } from "dotenv";
 import path from "node:path";
 
-import { initialCategories } from "./normalize";
-import type { NormalizedItem, StoreConfig, StoreSlug } from "./types";
+import { buildProductMatchIdentity, initialCategories } from "./normalize";
+import type {
+  CategorySlug,
+  NormalizedItem,
+  StoreConfig,
+  StoreSlug,
+} from "./types";
 
 type ImportResult = {
   storesRead: number;
@@ -40,6 +45,24 @@ type IdRow = {
 type OfferRow = {
   id: string;
   source_type: string;
+};
+
+type ProductRow = {
+  id: string;
+  slug: string;
+  name: string;
+  brand_id: string;
+  category_id: string;
+};
+
+type BrandRow = {
+  id: string;
+  name: string;
+};
+
+type CategoryRow = {
+  id: string;
+  slug: CategorySlug;
 };
 
 export function loadEnvironment() {
@@ -85,18 +108,6 @@ export async function importItems({
 }): Promise<ImportResult> {
   const supabaseErrors = 0;
   const storeRows = uniqueBy(stores, (store) => store.slug);
-  const productRows = uniqueBy(
-    items.map((item) => ({
-      slug: item.product.slug,
-      name: item.product.name,
-      description: item.product.description,
-      image_url: item.product.imageUrl,
-      categorySlug: item.product.categorySlug,
-      brandSlug: item.product.brandSlug,
-      is_popular: false,
-    })),
-    (product) => product.slug,
-  );
   const brandRows = uniqueBy(
     items.map((item) => ({
       slug: item.product.brandSlug,
@@ -108,6 +119,22 @@ export async function importItems({
   const storesUpserted = await upsertStores(supabase, storeRows);
   const categoriesUpserted = await upsertCategories(supabase);
   const brandsUpserted = await upsertBrands(supabase, brandRows);
+  const existingProductSlugByExactKey =
+    await fetchExistingProductSlugByExactKey(supabase);
+  const resolveProductSlug = (item: NormalizedItem) =>
+    existingProductSlugByExactKey.get(item.match.exactKey) ?? item.product.slug;
+  const productRows = uniqueBy(
+    items.map((item) => ({
+      slug: resolveProductSlug(item),
+      name: item.product.name,
+      description: item.product.description,
+      image_url: item.product.imageUrl,
+      categorySlug: item.product.categorySlug,
+      brandSlug: item.product.brandSlug,
+      is_popular: false,
+    })),
+    (product) => product.slug,
+  );
 
   const categoryIds = await fetchIdsBySlug(
     supabase,
@@ -156,7 +183,7 @@ export async function importItems({
     items
       .filter((item) => item.offer.price !== null && item.offer.offerUrl)
       .map((item) => ({
-        product_id: productIds.get(item.product.slug),
+        product_id: productIds.get(resolveProductSlug(item)),
         store_id: storeIds.get(item.offer.storeSlug),
         price: item.offer.price,
         currency: item.offer.currency,
@@ -375,6 +402,57 @@ async function fetchStoreOfferCounts(
         (offer) => offer.source_type === "scraped",
       ).length,
   };
+}
+
+async function fetchExistingProductSlugByExactKey(supabase: SupabaseClient) {
+  const [products, brands, categories] = await Promise.all([
+    fetchAll<ProductRow>(supabase, "products", "id, slug, name, brand_id, category_id"),
+    fetchAll<BrandRow>(supabase, "brands", "id, name"),
+    fetchAll<CategoryRow>(supabase, "categories", "id, slug"),
+  ]);
+  const brandById = new Map(brands.map((brand) => [brand.id, brand]));
+  const categoryById = new Map(
+    categories.map((category) => [category.id, category]),
+  );
+  const slugByExactKey = new Map<string, string>();
+
+  for (const product of products) {
+    const brand = brandById.get(product.brand_id);
+    const category = categoryById.get(product.category_id);
+    if (!brand || !category) continue;
+
+    const match = buildProductMatchIdentity({
+      name: product.name,
+      brandName: brand.name,
+      categorySlug: category.slug,
+    });
+
+    if (!slugByExactKey.has(match.exactKey)) {
+      slugByExactKey.set(match.exactKey, product.slug);
+    }
+  }
+
+  return slugByExactKey;
+}
+
+async function fetchAll<T>(
+  supabase: SupabaseClient,
+  table: string,
+  select: string,
+) {
+  const rows: T[] = [];
+  const pageSize = 1000;
+
+  for (let from = 0; ; from += pageSize) {
+    const to = from + pageSize - 1;
+    const result = await supabase.from(table).select(select).range(from, to);
+    if (result.error) throwSupabaseError(`fetch ${table}`, result.error);
+
+    rows.push(...((result.data ?? []) as T[]));
+    if ((result.data ?? []).length < pageSize) break;
+  }
+
+  return rows;
 }
 
 function getSupabaseEnvironment() {
