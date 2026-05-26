@@ -38,6 +38,37 @@ type AttributeSummary = {
   versionVariant: string[];
   accessorySpecs: string[];
   normalizationNotes: string[];
+  evidence?: AttributeEvidence[];
+};
+
+type EvidenceSource =
+  | "title"
+  | "url"
+  | "html_detail"
+  | "json_ld"
+  | "specs_table"
+  | "meta_tags"
+  | "target_query";
+
+type EvidenceAttribute =
+  | "brand"
+  | "category"
+  | "model"
+  | "model_code"
+  | "sku"
+  | "commercial_model"
+  | "color"
+  | "ram"
+  | "storage"
+  | "connectivity"
+  | "sim"
+  | "version_variant";
+
+type AttributeEvidence = {
+  attribute: EvidenceAttribute;
+  value: string;
+  source: EvidenceSource;
+  snippet: string;
 };
 
 type DiagnosticPair = {
@@ -92,10 +123,10 @@ type Options = {
 };
 
 type ReviewDecisionSuggestion =
-  | "review_possible_match"
-  | "needs_attribute_review"
+  | "approve_match"
+  | "needs_manual_review"
   | "keep_separate_variant"
-  | "likely_reject";
+  | "reject_match";
 
 type ReviewRow = {
   target: string;
@@ -104,11 +135,19 @@ type ReviewRow = {
   precio_a: string;
   url_a: string;
   atributos_a: string;
+  atributos_confirmados_a: string;
+  atributos_inferidos_a: string;
+  evidencia_a: string;
+  fuentes_a: string;
   tienda_b: TargetStoreSlug;
   producto_b: string;
   precio_b: string;
   url_b: string;
   atributos_b: string;
+  atributos_confirmados_b: string;
+  atributos_inferidos_b: string;
+  evidencia_b: string;
+  fuentes_b: string;
   clasificacion_actual: MatchClassification;
   razon: string;
   diferencias_bloqueantes: string;
@@ -198,11 +237,25 @@ function toReviewRow(pair: DiagnosticPair): ReviewRow {
     precio_a: formatPrice(pair.priceA, pair.currencyA),
     url_a: pair.urlA ?? "",
     atributos_a: serializeAttributes(pair.attributesA),
+    atributos_confirmados_a: serializeEvidenceAttributes(
+      pair.attributesA,
+      "confirmed",
+    ),
+    atributos_inferidos_a: serializeEvidenceAttributes(pair.attributesA, "inferred"),
+    evidencia_a: serializeEvidenceSnippets(pair.attributesA, "confirmed"),
+    fuentes_a: serializeEvidenceSources(pair.attributesA),
     tienda_b: pair.storeB,
     producto_b: pair.productB,
     precio_b: formatPrice(pair.priceB, pair.currencyB),
     url_b: pair.urlB ?? "",
     atributos_b: serializeAttributes(pair.attributesB),
+    atributos_confirmados_b: serializeEvidenceAttributes(
+      pair.attributesB,
+      "confirmed",
+    ),
+    atributos_inferidos_b: serializeEvidenceAttributes(pair.attributesB, "inferred"),
+    evidencia_b: serializeEvidenceSnippets(pair.attributesB, "confirmed"),
+    fuentes_b: serializeEvidenceSources(pair.attributesB),
     clasificacion_actual: pair.classification,
     razon: pair.reason,
     diferencias_bloqueantes: pair.blockingDifferences.join(" | "),
@@ -216,32 +269,29 @@ function toReviewRow(pair: DiagnosticPair): ReviewRow {
 }
 
 function suggestDecision(pair: DiagnosticPair): ReviewDecisionSuggestion {
-  if (
-    pair.classification === "cross_store_exact_match" ||
-    pair.suggestion === "safe_exact_candidate"
-  ) {
-    return "review_possible_match";
+  if (hasRealCompatibleCoreEvidence(pair)) {
+    return "approve_match";
+  }
+
+  if (hasConfirmedVariantConflict(pair)) {
+    return "keep_separate_variant";
+  }
+
+  if (pair.classification === "different_model" && pair.score < 55) {
+    return "reject_match";
   }
 
   if (
     pair.suggestion === "needs_color_confirmation" ||
-    pair.suggestion === "needs_capacity_confirmation"
-  ) {
-    return "needs_attribute_review";
-  }
-
-  if (
+    pair.suggestion === "needs_capacity_confirmation" ||
     pair.classification === "variant_color" ||
-    pair.classification === "variant_capacity"
+    pair.classification === "variant_capacity" ||
+    pair.classification === "different_model"
   ) {
-    return "keep_separate_variant";
+    return "needs_manual_review";
   }
 
-  if (pair.classification === "different_model" && pair.score >= 55) {
-    return "needs_attribute_review";
-  }
-
-  return "likely_reject";
+  return "reject_match";
 }
 
 function buildReport({
@@ -282,16 +332,16 @@ function buildReport({
         (row) => row.clasificacion_actual === "different_model",
       ).length,
       possibleMatchSuggestions: rows.filter(
-        (row) => row.decision_sugerida === "review_possible_match",
+        (row) => row.decision_sugerida === "approve_match",
       ).length,
       attributeReviewSuggestions: rows.filter(
-        (row) => row.decision_sugerida === "needs_attribute_review",
+        (row) => row.decision_sugerida === "needs_manual_review",
       ).length,
       keepSeparateVariantSuggestions: rows.filter(
         (row) => row.decision_sugerida === "keep_separate_variant",
       ).length,
       likelyRejectSuggestions: rows.filter(
-        (row) => row.decision_sugerida === "likely_reject",
+        (row) => row.decision_sugerida === "reject_match",
       ).length,
     },
     rows,
@@ -374,11 +424,19 @@ function manualReviewCsv(rows: ReviewRow[]) {
       "precio_a",
       "url_a",
       "atributos_a",
+      "atributos_confirmados_a",
+      "atributos_inferidos_a",
+      "evidencia_a",
+      "fuentes_a",
       "tienda_b",
       "producto_b",
       "precio_b",
       "url_b",
       "atributos_b",
+      "atributos_confirmados_b",
+      "atributos_inferidos_b",
+      "evidencia_b",
+      "fuentes_b",
       "clasificacion_actual",
       "razon",
       "diferencias_bloqueantes",
@@ -394,11 +452,19 @@ function manualReviewCsv(rows: ReviewRow[]) {
       row.precio_a,
       row.url_a,
       row.atributos_a,
+      row.atributos_confirmados_a,
+      row.atributos_inferidos_a,
+      row.evidencia_a,
+      row.fuentes_a,
       row.tienda_b,
       row.producto_b,
       row.precio_b,
       row.url_b,
       row.atributos_b,
+      row.atributos_confirmados_b,
+      row.atributos_inferidos_b,
+      row.evidencia_b,
+      row.fuentes_b,
       row.clasificacion_actual,
       row.razon,
       row.diferencias_bloqueantes,
@@ -446,12 +512,15 @@ function printReport(report: ManualReviewReport) {
   console.log(`- variant_capacity: ${report.totals.variantCapacity}`);
   console.log(`- different_model: ${report.totals.differentModel}`);
   console.log(
-    `- needs_attribute_review: ${report.totals.attributeReviewSuggestions}`,
+    `- approve_match sugerido: ${report.totals.possibleMatchSuggestions}`,
+  );
+  console.log(
+    `- needs_manual_review: ${report.totals.attributeReviewSuggestions}`,
   );
   console.log(
     `- keep_separate_variant: ${report.totals.keepSeparateVariantSuggestions}`,
   );
-  console.log(`- likely_reject: ${report.totals.likelyRejectSuggestions}`);
+  console.log(`- reject_match: ${report.totals.likelyRejectSuggestions}`);
   console.log("- JSON: data/import/manual-match-review.json");
   console.log("- CSV: data/import/manual-match-review.csv");
   console.log("- resumen CSV: data/import/manual-match-review-summary.csv");
@@ -473,6 +542,160 @@ function serializeAttributes(attributes: AttributeSummary) {
     `spec=${attributes.accessorySpecs.join("|")}`,
     `notes=${attributes.normalizationNotes.join("|")}`,
   ].join("; ");
+}
+
+function serializeEvidenceAttributes(
+  attributes: AttributeSummary,
+  mode: "confirmed" | "inferred",
+) {
+  const grouped = groupEvidenceByAttribute(filterEvidence(attributes, mode));
+  return Array.from(grouped.entries())
+    .map(([attribute, values]) => `${attribute}=${values.join("|")}`)
+    .join("; ");
+}
+
+function serializeEvidenceSnippets(
+  attributes: AttributeSummary,
+  mode: "confirmed" | "inferred",
+) {
+  return filterEvidence(attributes, mode)
+    .slice(0, 12)
+    .map(
+      (item) =>
+        `${item.attribute}:${item.value}@${item.source} -> ${item.snippet.slice(0, 140)}`,
+    )
+    .join(" | ");
+}
+
+function serializeEvidenceSources(attributes: AttributeSummary) {
+  const sources = uniqueSorted(
+    (attributes.evidence ?? [])
+      .filter((item) => item.source !== "target_query")
+      .map((item) => item.source),
+  );
+  return sources.join("|");
+}
+
+function filterEvidence(
+  attributes: AttributeSummary,
+  mode: "confirmed" | "inferred",
+) {
+  return (attributes.evidence ?? []).filter((item) =>
+    mode === "confirmed"
+      ? item.source !== "target_query"
+      : item.source === "target_query",
+  );
+}
+
+function groupEvidenceByAttribute(evidence: AttributeEvidence[]) {
+  const grouped = new Map<string, string[]>();
+  for (const item of evidence) {
+    const values = grouped.get(item.attribute) ?? [];
+    if (!values.includes(item.value)) values.push(item.value);
+    grouped.set(item.attribute, values);
+  }
+  return grouped;
+}
+
+function hasRealCompatibleCoreEvidence(pair: DiagnosticPair) {
+  if (
+    pair.classification !== "cross_store_exact_match" &&
+    pair.suggestion !== "safe_exact_candidate"
+  ) {
+    return false;
+  }
+  return (
+    hasCompatibleConfirmedValue(pair.attributesA, pair.attributesB, "model") &&
+    hasCompatibleConfirmedValue(pair.attributesA, pair.attributesB, "storage") &&
+    hasCompatibleConfirmedValue(pair.attributesA, pair.attributesB, "color") &&
+    !hasConfirmedVariantConflict(pair)
+  );
+}
+
+function hasConfirmedVariantConflict(pair: DiagnosticPair) {
+  return (
+    hasConfirmedConflict(pair.attributesA, pair.attributesB, "color") ||
+    hasConfirmedConflict(pair.attributesA, pair.attributesB, "storage") ||
+    hasConfirmedAndroidRamConflict(pair) ||
+    hasConfirmedConflict(pair.attributesA, pair.attributesB, "connectivity") ||
+    hasConfirmedConflict(pair.attributesA, pair.attributesB, "version_variant") ||
+    hasHardSimConflict(pair)
+  );
+}
+
+function hasConfirmedAndroidRamConflict(pair: DiagnosticPair) {
+  if (
+    pair.attributesA.category === "celulares" &&
+    pair.attributesB.category === "celulares" &&
+    normalizeKey(pair.attributesA.brand) === "apple" &&
+    normalizeKey(pair.attributesB.brand) === "apple"
+  ) {
+    return false;
+  }
+  return hasConfirmedConflict(pair.attributesA, pair.attributesB, "ram");
+}
+
+function hasHardSimConflict(pair: DiagnosticPair) {
+  return pair.blockingDifferences.some((difference) =>
+    difference.startsWith("sim_conflict"),
+  );
+}
+
+function hasCompatibleConfirmedValue(
+  left: AttributeSummary,
+  right: AttributeSummary,
+  attribute: EvidenceAttribute,
+) {
+  const leftValues = confirmedEvidenceValues(left, attribute);
+  const rightValues = confirmedEvidenceValues(right, attribute);
+  if (leftValues.length === 0 || rightValues.length === 0) return false;
+  return intersection(leftValues, rightValues).length > 0;
+}
+
+function hasConfirmedConflict(
+  left: AttributeSummary,
+  right: AttributeSummary,
+  attribute: EvidenceAttribute,
+) {
+  const leftValues = confirmedEvidenceValues(left, attribute);
+  const rightValues = confirmedEvidenceValues(right, attribute);
+  if (leftValues.length === 0 || rightValues.length === 0) return false;
+  return intersection(leftValues, rightValues).length === 0;
+}
+
+function confirmedEvidenceValues(
+  attributes: AttributeSummary,
+  attribute: EvidenceAttribute,
+) {
+  const direct = filterEvidence(attributes, "confirmed")
+    .filter((item) => item.attribute === attribute)
+    .map((item) => normalizeEvidenceValue(attribute, item.value))
+    .filter(Boolean);
+  if (attribute === "model") {
+    direct.push(
+      ...filterEvidence(attributes, "confirmed")
+        .filter(
+          (item) =>
+            item.attribute === "model_code" ||
+            item.attribute === "commercial_model",
+        )
+        .map((item) => normalizeEvidenceValue(attribute, item.value))
+        .filter(Boolean),
+    );
+  }
+  return uniqueSorted(direct);
+}
+
+function normalizeEvidenceValue(attribute: EvidenceAttribute, value: string) {
+  const normalized = normalizeKey(value);
+  if (!normalized) return "";
+  if (attribute === "model") {
+    return normalized
+      .split("-")
+      .filter((token) => token.length > 1 || /\d/.test(token))
+      .join("-");
+  }
+  return normalized;
 }
 
 function formatPrice(price: number | null, currency: Currency) {
@@ -564,6 +787,20 @@ function groupBy<T>(items: T[], getKey: (item: T) => string) {
 
 function uniqueSorted<T extends string>(values: T[]) {
   return Array.from(new Set(values)).sort();
+}
+
+function intersection(left: string[], right: string[]) {
+  const rightSet = new Set(right);
+  return Array.from(new Set(left.filter((value) => rightSet.has(value))));
+}
+
+function normalizeKey(value: string) {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 function countValues(values: string[]) {

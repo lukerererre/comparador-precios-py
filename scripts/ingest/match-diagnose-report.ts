@@ -45,6 +45,37 @@ type EnrichedAttributes = {
   shortDescription: string | null;
   specifications: Record<string, string>;
   normalizationNotes?: string[];
+  evidence?: AttributeEvidence[];
+};
+
+type EvidenceSource =
+  | "title"
+  | "url"
+  | "html_detail"
+  | "json_ld"
+  | "specs_table"
+  | "meta_tags"
+  | "target_query";
+
+type EvidenceAttribute =
+  | "brand"
+  | "category"
+  | "model"
+  | "model_code"
+  | "sku"
+  | "commercial_model"
+  | "color"
+  | "ram"
+  | "storage"
+  | "connectivity"
+  | "sim"
+  | "version_variant";
+
+type AttributeEvidence = {
+  attribute: EvidenceAttribute;
+  value: string;
+  source: EvidenceSource;
+  snippet: string;
 };
 
 type SourceCandidate = {
@@ -100,6 +131,7 @@ type AttributeSummary = {
   versionVariant: string[];
   accessorySpecs: string[];
   normalizationNotes: string[];
+  evidence: AttributeEvidence[];
 };
 
 type DiagnosticPair = {
@@ -340,7 +372,7 @@ function classifyPair(left: SourceRow, right: SourceRow): ClassificationResult {
   }
 
   if (left.match.modelKey === right.match.modelKey) {
-    if (hasCapacityDifference(left.match, right.match)) {
+    if (hasCapacityDifference(left, right)) {
       return {
         classification: "variant_capacity",
         reason:
@@ -576,6 +608,7 @@ function summarizeAttributes(row: SourceRow): AttributeSummary {
     versionVariant: row.attributes.versionVariant,
     accessorySpecs: row.match.accessorySpecs,
     normalizationNotes: row.attributes.normalizationNotes ?? [],
+    evidence: row.attributes.evidence ?? [],
   };
 }
 
@@ -626,8 +659,10 @@ function sharedSignalsFor(left: SourceRow, right: SourceRow) {
   for (const value of intersection(left.match.sim, right.match.sim)) {
     signals.add(`sim:${value}`);
   }
-  if (isSimEquivalentOrNeedsConfirmation(left.match.sim, right.match.sim)) {
+  if (sameSet(left.match.sim, right.match.sim) && left.match.sim.length > 0) {
     signals.add("sim_equivalent_normalized");
+  } else if (isSimEquivalentOrNeedsConfirmation(left.match.sim, right.match.sim)) {
+    signals.add("sim_needs_confirmation");
   }
   for (const note of intersection(
     left.attributes.normalizationNotes ?? [],
@@ -648,7 +683,9 @@ function blockingDifferencesFor(left: SourceRow, right: SourceRow) {
   pushDifference(differences, "model", [left.match.modelKey], [right.match.modelKey]);
   pushDifference(differences, "color", left.match.colors, right.match.colors);
   pushDifference(differences, "storage", left.match.storage, right.match.storage);
-  pushDifference(differences, "ram", left.match.ram, right.match.ram);
+  if (!isIgnorableAppleRamDifference(left, right)) {
+    pushDifference(differences, "ram", left.match.ram, right.match.ram);
+  }
   pushDifference(
     differences,
     "connectivity",
@@ -747,7 +784,11 @@ function scorePair(
   }
 
   scoreAttribute(left.match.storage, right.match.storage, "almacenamiento", add, 10, -12);
-  scoreAttribute(left.match.ram, right.match.ram, "RAM", add, 8, -10);
+  if (isIgnorableAppleRamDifference(left, right)) {
+    add(0, "RAM de iPhone ausente en una tienda; no bloquea");
+  } else {
+    scoreAttribute(left.match.ram, right.match.ram, "RAM", add, 8, -10);
+  }
   scoreAttribute(left.match.colors, right.match.colors, "color", add, 10, -14);
   scoreAttribute(
     left.match.connectivity,
@@ -825,12 +866,18 @@ function isSameFamilyDifferentModel(left: SourceRow, right: SourceRow) {
   return shared.some(isStrongModelToken);
 }
 
-function hasCapacityDifference(left: ProductMatchIdentity, right: ProductMatchIdentity) {
+function hasCapacityDifference(leftRow: SourceRow, rightRow: SourceRow) {
+  const left = leftRow.match;
+  const right = rightRow.match;
+  const ramDiffers =
+    !sameSet(left.ram, right.ram) &&
+    !isIgnorableAppleRamDifference(leftRow, rightRow);
+
   return (
     !sameSet(left.storage, right.storage) ||
-    !sameSet(left.ram, right.ram) ||
+    ramDiffers ||
     !sameSet(left.connectivity, right.connectivity) ||
-    !sameSet(left.sim, right.sim) ||
+    !isSimEquivalentOrNeedsConfirmation(left.sim, right.sim) ||
     !sameSet(left.accessorySpecs, right.accessorySpecs)
   );
 }
@@ -874,6 +921,12 @@ function isApplePhonePair(left: SourceRow, right: SourceRow) {
     left.match.modelKey.includes("iphone") &&
     right.match.modelKey.includes("iphone")
   );
+}
+
+function isIgnorableAppleRamDifference(left: SourceRow, right: SourceRow) {
+  if (!isApplePhonePair(left, right)) return false;
+  if (sameSet(left.match.ram, right.match.ram)) return false;
+  return left.match.ram.length === 0 || right.match.ram.length === 0;
 }
 
 function modelCodesFor(row: SourceRow) {
@@ -1252,7 +1305,15 @@ function serializeAttributes(attributes: AttributeSummary) {
     `version=${attributes.versionVariant.join("|")}`,
     `spec=${attributes.accessorySpecs.join("|")}`,
     `notes=${attributes.normalizationNotes.join("|")}`,
+    `evidence=${serializeAttributeEvidence(attributes.evidence)}`,
   ].join("; ");
+}
+
+function serializeAttributeEvidence(evidence: AttributeEvidence[]) {
+  return evidence
+    .slice(0, 24)
+    .map((item) => `${item.attribute}:${item.value}@${item.source}`)
+    .join("|");
 }
 
 function displayProductName(row: SourceRow) {

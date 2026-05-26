@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+﻿import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import * as cheerio from "cheerio";
@@ -66,6 +66,42 @@ type EnrichedAttributes = {
   shortDescription: string | null;
   specifications: Record<string, string>;
   normalizationNotes: string[];
+  evidence: AttributeEvidence[];
+};
+
+type EvidenceSource =
+  | "title"
+  | "url"
+  | "html_detail"
+  | "json_ld"
+  | "specs_table"
+  | "meta_tags"
+  | "target_query";
+
+type EvidenceAttribute =
+  | "brand"
+  | "category"
+  | "model"
+  | "model_code"
+  | "sku"
+  | "commercial_model"
+  | "color"
+  | "ram"
+  | "storage"
+  | "connectivity"
+  | "sim"
+  | "version_variant";
+
+type AttributeEvidence = {
+  attribute: EvidenceAttribute;
+  value: string;
+  source: EvidenceSource;
+  snippet: string;
+};
+
+type EvidenceText = {
+  source: EvidenceSource;
+  text: string;
 };
 
 type EnrichedCandidate = {
@@ -162,6 +198,7 @@ type DetailData = {
   imageUrl: string | null;
   shortDescription: string | null;
   specifications: Record<string, string>;
+  evidenceTexts: EvidenceText[];
   warnings: string[];
 };
 
@@ -344,6 +381,7 @@ async function enrichCandidate(candidate: TargetCandidate): Promise<EnrichedCand
     imageUrl: null,
     shortDescription: null,
     specifications: {},
+    evidenceTexts: [],
     warnings: [],
   };
 
@@ -376,17 +414,8 @@ async function enrichCandidate(candidate: TargetCandidate): Promise<EnrichedCand
   const price = detail.price ?? candidate.price;
   const currency = detail.currency ?? candidate.currency;
   const specifications = detail.specifications;
+  const evidenceTexts = buildEvidenceTexts(candidate, detail, enrichedName);
   const attributes = extractAttributes({
-    text: [
-      enrichedName,
-      candidate.productFound,
-      candidate.productNormalizedName,
-      candidate.url,
-      detail.shortDescription,
-      ...Object.values(specifications),
-    ]
-      .filter(Boolean)
-      .join(" "),
     name: enrichedName,
     brand,
     category,
@@ -394,6 +423,7 @@ async function enrichCandidate(candidate: TargetCandidate): Promise<EnrichedCand
     shortDescription: detail.shortDescription,
     url: candidate.url,
     nameWarnings: normalizedDetailName.warnings,
+    evidenceTexts,
   });
   const matchSource = [
     enrichedName,
@@ -442,6 +472,8 @@ function parseDetailPage(
 ): DetailData {
   const jsonProduct = parseJsonLdProduct($);
   const specifications = extractSpecifications($);
+  const metaTexts = extractMetaTexts($);
+  const htmlDetailTexts = extractHtmlDetailTexts($);
   const name =
     textFromSelectors($, [
       "h1.page-title span",
@@ -494,6 +526,17 @@ function parseDetailPage(
           ".description",
         ]),
     ) ?? null;
+  const evidenceTexts = compactEvidenceTexts([
+    { source: "json_ld", text: jsonLdProductText(jsonProduct) },
+    { source: "meta_tags", text: metaTexts.join(" | ") },
+    { source: "html_detail", text: htmlDetailTexts.join(" | ") },
+    {
+      source: "specs_table",
+      text: Object.entries(specifications)
+        .map(([key, value]) => `${key}: ${value}`)
+        .join(" | "),
+    },
+  ]);
   const warnings: string[] = [];
 
   if (!name) warnings.push("missing_detail_name");
@@ -512,6 +555,7 @@ function parseDetailPage(
     imageUrl: imageUrl ?? null,
     shortDescription,
     specifications,
+    evidenceTexts,
     warnings,
   };
 }
@@ -845,6 +889,64 @@ function extractSpecifications($: cheerio.CheerioAPI) {
   return Object.fromEntries(Array.from(specs.entries()).slice(0, 60));
 }
 
+function extractMetaTexts($: cheerio.CheerioAPI) {
+  const selectors = [
+    "meta[name='description']",
+    "meta[property='og:title']",
+    "meta[property='og:description']",
+    "meta[name='twitter:title']",
+    "meta[name='twitter:description']",
+    "meta[property='product:color']",
+    "meta[property='product:retailer_item_id']",
+  ];
+  return selectors
+    .map((selector) => cleanNullable($(selector).first().attr("content")))
+    .filter((value): value is string => Boolean(value));
+}
+
+function extractHtmlDetailTexts($: cheerio.CheerioAPI) {
+  const selectors = [
+    ".product.attribute.overview .value",
+    ".product.attribute.description .value",
+    ".info-description-section",
+    ".description",
+    ".product-options-wrapper",
+    ".swatch-attribute",
+    ".swatch-attribute-options",
+    ".product-info-main",
+    ".codigo-stock",
+    ".sku",
+    ".stock",
+    "[data-option-label]",
+  ];
+  return selectors
+    .flatMap((selector) =>
+      $(selector)
+        .toArray()
+        .map((element) => cleanNullable($(element).attr("data-option-label") ?? $(element).text())),
+    )
+    .filter((value): value is string => Boolean(value))
+    .filter((value, index, values) => values.indexOf(value) === index)
+    .slice(0, 30);
+}
+
+function jsonLdProductText(product: Record<string, JsonValue> | null) {
+  if (!product) return "";
+  return [
+    stringFromJson(product.name),
+    stringFromJson(product.description),
+    stringFromJson(product.sku),
+    stringFromJson(product.mpn),
+    stringFromJson(product.model),
+    stringFromJson(product.color),
+    stringFromJson(product.category),
+    stringFromJson(jsonObjectValue(product.brand, "name")),
+    stringFromJson(product.brand),
+  ]
+    .filter(Boolean)
+    .join(" | ");
+}
+
 function parseLooseSpecLine(text: string) {
   if (!text || text.length > 180) return null;
   const colonMatch = text.match(/^([A-Za-z0-9 /._-]{2,40})\s*:\s*(.+)$/);
@@ -885,7 +987,6 @@ function addSpec(map: Map<string, string>, label: string, value: string) {
 }
 
 function extractAttributes({
-  text,
   name,
   brand,
   category,
@@ -893,8 +994,8 @@ function extractAttributes({
   shortDescription,
   url,
   nameWarnings,
+  evidenceTexts,
 }: {
-  text: string;
   name: string;
   brand: string;
   category: CategorySlug;
@@ -902,9 +1003,14 @@ function extractAttributes({
   shortDescription: string | null;
   url: string | null;
   nameWarnings: string[];
+  evidenceTexts: EvidenceText[];
 }): EnrichedAttributes {
   const decodedUrl = safeDecodeURIComponent(url ?? "");
-  const source = ` ${stripDiacritics(`${name} ${text} ${decodedUrl}`).toLowerCase()} `;
+  const realEvidenceText = evidenceTexts
+    .filter((item) => item.source !== "target_query")
+    .map((item) => item.text)
+    .join(" ");
+  const source = ` ${stripDiacritics(`${name} ${realEvidenceText} ${decodedUrl}`).toLowerCase()} `;
   const nameSource = ` ${stripDiacritics(
     [
       name,
@@ -918,6 +1024,12 @@ function extractAttributes({
       .join(" "),
   ).toLowerCase()} `;
   const sim = extractSim(source, specifications);
+  const evidence = extractAttributeEvidence({
+    evidenceTexts,
+    brand,
+    category,
+    specifications,
+  });
   const normalizationNotes = uniqueSorted([
     ...normalizationNotesForSource(source),
     ...nameWarnings.filter((warning) => warning === "cleaned_store_prefix"),
@@ -941,7 +1053,151 @@ function extractAttributes({
     shortDescription,
     specifications,
     normalizationNotes,
+    evidence,
   };
+}
+
+function buildEvidenceTexts(
+  candidate: TargetCandidate,
+  detail: DetailData,
+  enrichedName: string,
+) {
+  return compactEvidenceTexts([
+    {
+      source: "title",
+      text: [enrichedName, candidate.productFound, candidate.productNormalizedName]
+        .filter(Boolean)
+        .join(" | "),
+    },
+    { source: "url", text: buildEvidenceText(candidate.url ?? "") },
+    ...detail.evidenceTexts,
+    {
+      source: "target_query",
+      text: [candidate.target, candidate.query, candidate.targetNormalizedName]
+        .filter(Boolean)
+        .join(" | "),
+    },
+  ]);
+}
+
+function extractAttributeEvidence({
+  evidenceTexts,
+  brand,
+  category,
+  specifications,
+}: {
+  evidenceTexts: EvidenceText[];
+  brand: string;
+  category: CategorySlug;
+  specifications: Record<string, string>;
+}) {
+  const evidence: AttributeEvidence[] = [];
+  const seen = new Set<string>();
+
+  const addEvidence = (
+    attribute: EvidenceAttribute,
+    value: string | null | undefined,
+    source: EvidenceSource,
+    snippetSource: string,
+  ) => {
+    const cleanValue = cleanNullable(value);
+    if (!cleanValue) return;
+    const key = `${attribute}|${cleanValue.toLowerCase()}|${source}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    evidence.push({
+      attribute,
+      value: cleanValue,
+      source,
+      snippet: evidenceSnippet(snippetSource, cleanValue),
+    });
+  };
+
+  for (const item of evidenceTexts) {
+    const text = item.text;
+    const source = ` ${stripDiacritics(text).toLowerCase()} `;
+    const sourceSpecs = item.source === "specs_table" ? specifications : {};
+    const identity = buildProductMatchIdentity({
+      name: text,
+      brandName: brand,
+      categorySlug: category,
+    });
+
+    if (hasUsefulModelEvidence(identity.modelKey)) {
+      addEvidence("model", identity.modelKey, item.source, text);
+    }
+    for (const code of extractModelCodes(text)) {
+      addEvidence("model_code", code.toUpperCase(), item.source, text);
+    }
+    addEvidence("sku", extractSku(text), item.source, text);
+    if (item.source === "specs_table") {
+      addEvidence(
+        "commercial_model",
+        specValue(specifications, ["modelo", "model"]),
+        item.source,
+        text,
+      );
+      addEvidence("brand", specValue(specifications, ["marca", "brand"]), item.source, text);
+      addEvidence(
+        "category",
+        specValue(specifications, ["categoria", "category"]),
+        item.source,
+        text,
+      );
+    }
+
+    for (const value of extractColors(source, sourceSpecs)) {
+      addEvidence("color", value, item.source, text);
+    }
+    for (const value of extractRam(source, sourceSpecs, category)) {
+      addEvidence("ram", value, item.source, text);
+    }
+    for (const value of extractStorage(source, sourceSpecs, category)) {
+      addEvidence("storage", value, item.source, text);
+    }
+    for (const value of extractConnectivity(source, sourceSpecs, category)) {
+      addEvidence("connectivity", value, item.source, text);
+    }
+    for (const value of extractSim(source, sourceSpecs)) {
+      addEvidence("sim", value, item.source, text);
+    }
+    for (const value of extractVersionVariant(source)) {
+      addEvidence("version_variant", value, item.source, text);
+    }
+  }
+
+  return evidence;
+}
+
+function compactEvidenceTexts(items: EvidenceText[]) {
+  const seen = new Set<string>();
+  const compact: EvidenceText[] = [];
+  for (const item of items) {
+    const text = cleanNullable(item.text);
+    if (!text) continue;
+    const key = `${item.source}|${text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    compact.push({ source: item.source, text: text.slice(0, 1200) });
+  }
+  return compact;
+}
+
+function evidenceSnippet(text: string, value: string) {
+  const clean = cleanText(text);
+  const index = stripDiacritics(clean)
+    .toLowerCase()
+    .indexOf(stripDiacritics(value).toLowerCase());
+  if (index === -1) return clean.slice(0, 180);
+  return clean.slice(Math.max(0, index - 55), index + value.length + 90).trim();
+}
+
+function hasUsefulModelEvidence(modelKey: string) {
+  const tokens = modelKey
+    .split("-")
+    .filter((token) => token.length > 1 || /\d/.test(token))
+    .filter((token) => !genericTokens.has(token));
+  return tokens.some(isStrongModelToken);
 }
 
 function extractColors(source: string, specifications: Record<string, string>) {
@@ -1349,6 +1605,7 @@ function targetEnrichReportCsv(report: TargetEnrichReport) {
       "sim",
       "version_variant",
       "normalization_notes",
+      "attribute_evidence",
       "classification",
       "reason",
       "same_store_duplicate",
@@ -1382,6 +1639,7 @@ function targetEnrichReportCsv(report: TargetEnrichReport) {
       row.attributes.sim.join("|"),
       row.attributes.versionVariant.join("|"),
       row.attributes.normalizationNotes.join("|"),
+      serializeAttributeEvidence(row.attributes.evidence),
       row.classification,
       row.reason,
       String(row.sameStoreDuplicate),
@@ -1785,6 +2043,16 @@ function serializeSpecifications(specs: Record<string, string>) {
     .join("|");
 }
 
+function serializeAttributeEvidence(evidence: AttributeEvidence[]) {
+  return evidence
+    .slice(0, 40)
+    .map(
+      (item) =>
+        `${item.attribute}:${item.value}@${item.source}=${item.snippet.replace(/[|=]/g, " ").slice(0, 120)}`,
+    )
+    .join("|");
+}
+
 function toCsv(headers: string[], rows: string[][]) {
   return `${[headers, ...rows].map((row) => row.map(escapeCsv).join(",")).join("\n")}\n`;
 }
@@ -1894,3 +2162,14 @@ main().catch((error) => {
   );
   process.exitCode = 1;
 });
+
+
+
+function buildEvidenceText(value: string): string {
+  return value
+    .replace(/^https?:\/\/[^/]+/i, " ")
+    .replace(/[?#].*$/g, " ")
+    .replace(/[\/_\-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
