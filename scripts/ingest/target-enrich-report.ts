@@ -1069,7 +1069,7 @@ function buildEvidenceTexts(
         .filter(Boolean)
         .join(" | "),
     },
-    { source: "url", text: buildEvidenceText(candidate.url ?? "") },
+    { source: "url", text: urlEvidenceText(candidate.url ?? "") },
     ...detail.evidenceTexts,
     {
       source: "target_query",
@@ -2165,7 +2165,7 @@ main().catch((error) => {
 
 
 
-function buildEvidenceText(value: string): string {
+function urlEvidenceText(value: string): string {
   return value
     .replace(/^https?:\/\/[^/]+/i, " ")
     .replace(/[?#].*$/g, " ")
