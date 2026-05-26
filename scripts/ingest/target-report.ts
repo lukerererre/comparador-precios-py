@@ -3,7 +3,7 @@ import path from "node:path";
 
 import * as cheerio from "cheerio";
 
-import { absoluteUrl, delay, fetchHtml } from "./http";
+import { absoluteUrl, delay } from "./http";
 import {
   buildProductMatchIdentity,
   detectBrand,
@@ -35,8 +35,9 @@ type MatchClassification =
   | "false_positive";
 
 type TargetDefinition = {
-  query: string;
+  name: string;
   categoryHint: CategorySlug;
+  queries: string[];
 };
 
 type TargetReportOptions = {
@@ -58,7 +59,8 @@ type ComparableProduct = {
 };
 
 type TargetProduct = ComparableProduct & {
-  query: string;
+  targetName: string;
+  queries: string[];
 };
 
 type SearchResult = {
@@ -70,6 +72,7 @@ type SearchResult = {
 
 type TargetReportRow = {
   target: string;
+  query: string;
   targetNormalizedName: string;
   store: TargetStoreSlug;
   productFound: string;
@@ -89,9 +92,13 @@ type TargetReport = {
   dryRun: true;
   stores: TargetStoreSlug[];
   limit: number;
-  targets: string[];
+  targets: Array<{
+    name: string;
+    queries: string[];
+  }>;
   totals: {
     targetsEvaluated: number;
+    queriesConfigured: number;
     searchesRun: number;
     productsFound: number;
     exactMatches: number;
@@ -100,6 +107,7 @@ type TargetReport = {
     variantCapacity: number;
     differentModel: number;
     falsePositive: number;
+    targetsWithExactMatchesFromMultipleStores: number;
     storesWithResults: TargetStoreSlug[];
     errors: number;
     warnings: number;
@@ -117,18 +125,241 @@ type TargetReport = {
 };
 
 const targets: TargetDefinition[] = [
-  { query: "iPhone 15 128GB Black", categoryHint: "celulares" },
-  { query: "iPhone 16 128GB", categoryHint: "celulares" },
-  { query: "iPhone 17 Pro Max 256GB", categoryHint: "celulares" },
-  { query: "Samsung Galaxy A56 5G 256GB", categoryHint: "celulares" },
-  { query: "Samsung Galaxy A17 8GB 256GB", categoryHint: "celulares" },
-  { query: "PlayStation 5 Slim", categoryHint: "consolas" },
-  { query: "JBL Tune 520BT", categoryHint: "auriculares" },
-  { query: "Redmi Buds 6 Play", categoryHint: "auriculares" },
-  { query: "Xiaomi Smart Band 9", categoryHint: "smartwatches" },
-  { query: "Xiaomi Redmi Power Bank 20000mAh", categoryHint: "accesorios" },
-  { query: "Notebook Lenovo IdeaPad Slim 3 15", categoryHint: "notebooks" },
-  { query: "iPad 10ma generacion 64GB", categoryHint: "tablets" },
+  {
+    name: "iPhone 15 128GB Negro",
+    categoryHint: "celulares",
+    queries: [
+      "iPhone 15 128GB Negro",
+      "iPhone 15 128GB Black",
+      "Apple iPhone 15 128GB Negro",
+      "Apple iPhone 15 128GB Black",
+    ],
+  },
+  {
+    name: "iPhone 15 128GB Azul",
+    categoryHint: "celulares",
+    queries: [
+      "iPhone 15 128GB Azul",
+      "iPhone 15 128GB Blue",
+      "Apple iPhone 15 128GB Azul",
+      "Apple iPhone 15 128GB Blue",
+    ],
+  },
+  {
+    name: "iPhone 16 128GB Negro",
+    categoryHint: "celulares",
+    queries: [
+      "iPhone 16 128GB Negro",
+      "iPhone 16 128GB Black",
+      "Apple iPhone 16 128GB Negro",
+      "Apple iPhone 16 128GB Black",
+      "iPhone 16 8GB/128GB eSIM Negro",
+    ],
+  },
+  {
+    name: "iPhone 16 128GB Blanco",
+    categoryHint: "celulares",
+    queries: [
+      "iPhone 16 128GB Blanco",
+      "iPhone 16 128GB White",
+      "Apple iPhone 16 128GB Blanco",
+      "Apple iPhone 16 128GB White",
+      "iPhone 16 8GB/128GB eSIM White",
+    ],
+  },
+  {
+    name: "iPhone 16 128GB Azul",
+    categoryHint: "celulares",
+    queries: [
+      "iPhone 16 128GB Azul",
+      "iPhone 16 128GB Blue",
+      "iPhone 16 128GB Ultramarine",
+      "Apple iPhone 16 128GB Azul",
+      "Apple iPhone 16 128GB Ultramarine",
+    ],
+  },
+  {
+    name: "iPhone 17 Pro 256GB",
+    categoryHint: "celulares",
+    queries: [
+      "iPhone 17 Pro 256GB",
+      "Apple iPhone 17 Pro 256GB",
+      "iPhone 17 Pro 256GB Silver",
+      "iPhone 17 Pro 256GB Plata",
+      "iPhone 17 Pro 256GB Cosmic Orange",
+      "iPhone 17 Pro 256GB Naranja",
+    ],
+  },
+  {
+    name: "iPhone 17 Pro Max 256GB",
+    categoryHint: "celulares",
+    queries: [
+      "iPhone 17 Pro Max 256GB",
+      "Apple iPhone 17 Pro Max 256GB",
+      "iPhone 17 Pro Max 256GB Silver",
+      "iPhone 17 Pro Max 256GB Plata",
+      "iPhone 17 Pro Max 256GB Cosmic Orange",
+      "iPhone 17 Pro Max 256GB Naranja",
+    ],
+  },
+  {
+    name: "Samsung Galaxy A56 5G 8GB/256GB",
+    categoryHint: "celulares",
+    queries: [
+      "Samsung Galaxy A56 5G 256GB",
+      "Samsung Galaxy A56 5G 8GB 256GB",
+      "Samsung Galaxy A56 5G 8GB/256GB",
+      "Galaxy A56 5G 256GB Black",
+      "Galaxy A56 5G 256GB Negro",
+      "Galaxy A56 5G 256GB Azul",
+    ],
+  },
+  {
+    name: "Samsung Galaxy A17 8GB/256GB",
+    categoryHint: "celulares",
+    queries: [
+      "Samsung Galaxy A17 8GB 256GB",
+      "Samsung Galaxy A17 8GB/256GB",
+      "Samsung Galaxy A17 LTE 8GB/256GB",
+      "Samsung Galaxy A17 8GB 256GB Negro",
+      "Samsung Galaxy A17 8GB 256GB Black",
+    ],
+  },
+  {
+    name: "Samsung Galaxy A16 4GB/128GB",
+    categoryHint: "celulares",
+    queries: [
+      "Samsung Galaxy A16 4GB 128GB",
+      "Samsung Galaxy A16 4GB/128GB",
+      "Samsung Galaxy A16 4/128GB",
+      "Samsung Galaxy A16 4GB 128GB Negro",
+      "Samsung Galaxy A16 4GB 128GB Black",
+    ],
+  },
+  {
+    name: "Samsung Galaxy S25 Ultra 256GB",
+    categoryHint: "celulares",
+    queries: [
+      "Samsung Galaxy S25 Ultra 256GB",
+      "Galaxy S25 Ultra 256GB",
+      "Samsung S25 Ultra 256GB Titanium Gray",
+      "Samsung Galaxy S25 Ultra 256GB Gris",
+      "Samsung Galaxy S25 Ultra 256GB Graphite",
+      "Samsung Galaxy S25 Ultra 256GB Titanium",
+    ],
+  },
+  {
+    name: "PlayStation 5 Slim Digital",
+    categoryHint: "consolas",
+    queries: [
+      "PlayStation 5 Slim Digital",
+      "PS5 Slim Digital",
+      "PlayStation 5 Slim Digital Edition",
+      "Consola PS5 Slim Digital",
+    ],
+  },
+  {
+    name: "PlayStation 5 Slim con lector",
+    categoryHint: "consolas",
+    queries: [
+      "PlayStation 5 Slim con lector",
+      "PS5 Slim con lector",
+      "PlayStation 5 Slim con lectora",
+      "PS5 Slim Disc",
+      "PlayStation 5 Slim Standard",
+    ],
+  },
+  {
+    name: "JBL Tune 520BT",
+    categoryHint: "auriculares",
+    queries: [
+      "JBL Tune 520BT",
+      "JBL 520BT",
+      "Tune 520 BT",
+      "Auricular JBL Tune 520BT",
+    ],
+  },
+  {
+    name: "JBL Tune 720BT",
+    categoryHint: "auriculares",
+    queries: [
+      "JBL Tune 720BT",
+      "JBL 720BT",
+      "Tune 720 BT",
+      "Auricular JBL Tune 720BT",
+    ],
+  },
+  {
+    name: "Redmi Buds 6 Play Negro",
+    categoryHint: "auriculares",
+    queries: [
+      "Redmi Buds 6 Play Negro",
+      "Redmi Buds 6 Play Black",
+      "Xiaomi Redmi Buds 6 Play Negro",
+      "Xiaomi Redmi Buds 6 Play Black",
+    ],
+  },
+  {
+    name: "Xiaomi Smart Band 9",
+    categoryHint: "smartwatches",
+    queries: [
+      "Xiaomi Smart Band 9",
+      "Mi Band 9",
+      "Xiaomi Band 9",
+      "Smart Band 9 Xiaomi",
+    ],
+  },
+  {
+    name: "Xiaomi Smart Band 10",
+    categoryHint: "smartwatches",
+    queries: [
+      "Xiaomi Smart Band 10",
+      "Mi Band 10",
+      "Xiaomi Band 10",
+      "Smart Band 10 Xiaomi",
+    ],
+  },
+  {
+    name: "Xiaomi Redmi Power Bank 20000mAh",
+    categoryHint: "accesorios",
+    queries: [
+      "Xiaomi Redmi Power Bank 20000mAh",
+      "Xiaomi Redmi Power Bank 20000 mAh",
+      "Xiaomi Power Bank 20000mAh",
+      "Power Bank Xiaomi 20000mAh",
+    ],
+  },
+  {
+    name: "iPad 10ma generacion 64GB",
+    categoryHint: "tablets",
+    queries: [
+      "iPad 10ma generacion 64GB",
+      "iPad 10 generacion 64GB",
+      "iPad 10th generation 64GB",
+      "Apple iPad 10 64GB",
+      "iPad 10.9 64GB",
+    ],
+  },
+  {
+    name: "Notebook Lenovo IdeaPad Slim 3 15",
+    categoryHint: "notebooks",
+    queries: [
+      "Notebook Lenovo IdeaPad Slim 3 15",
+      "Lenovo IdeaPad Slim 3 15",
+      "Lenovo Ideapad Slim 3 15",
+      "IdeaPad Slim 3 15 Lenovo",
+    ],
+  },
+  {
+    name: "Notebook Asus Vivobook 15",
+    categoryHint: "notebooks",
+    queries: [
+      "Notebook Asus Vivobook 15",
+      "ASUS VivoBook 15",
+      "Vivobook 15 Asus",
+      "Notebook ASUS 15 Vivobook",
+    ],
+  },
 ];
 
 const storeConfig = {
@@ -143,9 +374,17 @@ const storeConfig = {
   },
 } satisfies Record<TargetStoreSlug, { websiteUrl: string }>;
 
+const MAX_QUERIES_PER_TARGET = 3;
+const TARGET_REQUEST_TIMEOUT_MS = 6_000;
+
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const targetProducts = targets.map(buildTargetProduct);
+  const totalSearches = targetProducts.reduce(
+    (total, target) => total + target.queries.length * options.stores.length,
+    0,
+  );
+  let searchCount = 0;
   const rows: TargetReportRow[] = [];
   const storeDiagnostics = new Map<
     TargetStoreSlug,
@@ -163,52 +402,66 @@ async function main() {
   );
 
   for (const target of targetProducts) {
-    for (const store of options.stores) {
-      const diagnostics = storeDiagnostics.get(store);
-      if (!diagnostics) continue;
+    for (const query of target.queries) {
+      for (const store of options.stores) {
+        const diagnostics = storeDiagnostics.get(store);
+        if (!diagnostics) continue;
+        searchCount += 1;
+        console.log(
+          `[${searchCount}/${totalSearches}] ${store} | ${target.targetName} | ${query}`,
+        );
 
-      const search = await searchStore(store, target, options.limit);
-      diagnostics.searchesRun += 1;
-      diagnostics.errors.push(...search.errors);
-      diagnostics.warnings.push(...search.warnings);
+        const search = await searchStore(store, target, query, options.limit);
+        diagnostics.searchesRun += 1;
+        diagnostics.errors.push(
+          ...search.errors.map((error) => `${target.targetName} / ${query}: ${error}`),
+        );
+        diagnostics.warnings.push(
+          ...search.warnings.map(
+            (warning) => `${target.targetName} / ${query}: ${warning}`,
+          ),
+        );
 
-      const normalized = uniqueBy(
-        search.rawItems
-          .map((item) => normalizeRawItem(item))
-          .filter((item): item is NormalizedItem => item !== null),
-        (item) => `${item.match.exactKey}:${item.offer.offerUrl ?? ""}`,
-      ).slice(0, options.limit);
+        const normalized = uniqueBy(
+          search.rawItems
+            .map((item) => normalizeRawItem(item))
+            .filter((item): item is NormalizedItem => item !== null),
+          (item) => `${item.match.exactKey}:${item.offer.offerUrl ?? ""}`,
+        ).slice(0, options.limit);
 
-      diagnostics.productsFound += normalized.length;
+        diagnostics.productsFound += normalized.length;
 
-      for (const item of normalized) {
-        const found = comparableFromItem(item);
-        const classification = classifyTargetCandidate(target, found);
+        for (const item of normalized) {
+          const found = comparableFromItem(item);
+          const classification = classifyTargetCandidate(target, found);
 
-        rows.push({
-          target: target.query,
-          targetNormalizedName: target.name,
-          store,
-          productFound: item.originalName,
-          productNormalizedName: item.product.name,
-          price: item.offer.price,
-          currency: item.offer.currency,
-          url: item.offer.offerUrl,
-          classification: classification.classification,
-          reason: classification.reason,
-          sharedSignals: classification.sharedSignals,
-          differences: classification.differences,
-          sourceUrl: search.sourceUrl,
-        });
+          rows.push({
+            target: target.targetName,
+            query,
+            targetNormalizedName: target.name,
+            store,
+            productFound: item.originalName,
+            productNormalizedName: item.product.name,
+            price: item.offer.price,
+            currency: item.offer.currency,
+            url: item.offer.offerUrl,
+            classification: classification.classification,
+            reason: classification.reason,
+            sharedSignals: classification.sharedSignals,
+            differences: classification.differences,
+            sourceUrl: search.sourceUrl,
+          });
+        }
+
+        await delay(350);
       }
-
-      await delay(650);
     }
   }
 
   const report = buildTargetReport({
     stores: options.stores,
     limit: options.limit,
+    targetProducts,
     rows,
     diagnostics: storeDiagnostics,
   });
@@ -220,11 +473,13 @@ async function main() {
 function buildTargetReport({
   stores,
   limit,
+  targetProducts,
   rows,
   diagnostics,
 }: {
   stores: TargetStoreSlug[];
   limit: number;
+  targetProducts: TargetProduct[];
   rows: TargetReportRow[];
   diagnostics: Map<
     TargetStoreSlug,
@@ -237,6 +492,13 @@ function buildTargetReport({
   >;
 }): TargetReport {
   const counts = countClassifications(rows);
+  const exactStoresByTarget = new Map<string, Set<TargetStoreSlug>>();
+  for (const row of rows) {
+    if (row.classification !== "exact_match") continue;
+    const storesForTarget = exactStoresByTarget.get(row.target) ?? new Set<TargetStoreSlug>();
+    storesForTarget.add(row.store);
+    exactStoresByTarget.set(row.target, storesForTarget);
+  }
   const storeTotals = stores.map((store) => {
     const storeRows = rows.filter((row) => row.store === store);
     const storeCounts = countClassifications(storeRows);
@@ -263,9 +525,16 @@ function buildTargetReport({
     dryRun: true,
     stores,
     limit,
-    targets: targets.map((target) => target.query),
+    targets: targetProducts.map((target) => ({
+      name: target.targetName,
+      queries: target.queries,
+    })),
     totals: {
-      targetsEvaluated: targets.length,
+      targetsEvaluated: targetProducts.length,
+      queriesConfigured: targetProducts.reduce(
+        (total, target) => total + target.queries.length,
+        0,
+      ),
       searchesRun: storeTotals.reduce((total, store) => total + store.searchesRun, 0),
       productsFound: rows.length,
       exactMatches: counts.exact_match,
@@ -274,6 +543,9 @@ function buildTargetReport({
       variantCapacity: counts.variant_capacity,
       differentModel: counts.different_model,
       falsePositive: counts.false_positive,
+      targetsWithExactMatchesFromMultipleStores: Array.from(
+        exactStoresByTarget.values(),
+      ).filter((storesForTarget) => storesForTarget.size > 1).length,
       storesWithResults: storeTotals
         .filter((store) => store.productsFound > 0)
         .map((store) => store.store),
@@ -291,16 +563,17 @@ function buildTargetReport({
 async function searchStore(
   store: TargetStoreSlug,
   target: TargetProduct,
+  query: string,
   limit: number,
 ): Promise<SearchResult> {
   try {
-    if (store === "cellshop") return await searchCellshop(target, limit);
-    if (store === "tupi") return await searchTupi(target, limit);
-    return await searchMegaElectronicos(target, limit);
+    if (store === "cellshop") return await searchCellshop(target, query, limit);
+    if (store === "tupi") return await searchTupi(target, query, limit);
+    return await searchMegaElectronicos(target, query, limit);
   } catch (error) {
     return {
       rawItems: [],
-      sourceUrl: searchUrlFor(store, target.query, limit),
+      sourceUrl: searchUrlFor(store, query, limit),
       errors: [error instanceof Error ? error.message : String(error)],
       warnings: [],
     };
@@ -309,10 +582,11 @@ async function searchStore(
 
 async function searchCellshop(
   target: TargetProduct,
+  query: string,
   limit: number,
 ): Promise<SearchResult> {
-  const sourceUrl = searchUrlFor("cellshop", target.query, limit);
-  const html = await fetchHtml(sourceUrl);
+  const sourceUrl = searchUrlFor("cellshop", query, limit);
+  const html = await fetchTargetHtml(sourceUrl);
   const $ = cheerio.load(html);
   const items: RawScrapedItem[] = [];
 
@@ -356,10 +630,11 @@ async function searchCellshop(
 
 async function searchTupi(
   target: TargetProduct,
+  query: string,
   limit: number,
 ): Promise<SearchResult> {
-  const sourceUrl = searchUrlFor("tupi", target.query, limit);
-  const html = await fetchHtml(sourceUrl);
+  const sourceUrl = searchUrlFor("tupi", query, limit);
+  const html = await fetchTargetHtml(sourceUrl);
   const $ = cheerio.load(html);
   const items: RawScrapedItem[] = [];
 
@@ -406,10 +681,11 @@ async function searchTupi(
 
 async function searchMegaElectronicos(
   target: TargetProduct,
+  query: string,
   limit: number,
 ): Promise<SearchResult> {
-  const sourceUrl = searchUrlFor("megaelectronicos", target.query, limit);
-  const html = await fetchHtml(sourceUrl);
+  const sourceUrl = searchUrlFor("megaelectronicos", query, limit);
+  const html = await fetchTargetHtml(sourceUrl);
   const $ = cheerio.load(html);
   const items: RawScrapedItem[] = [];
 
@@ -487,6 +763,37 @@ function buildSearchResult(
   };
 }
 
+async function fetchTargetHtml(url: string) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), TARGET_REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        accept: "text/html,application/xhtml+xml",
+        "accept-language": "es-PY,es;q=0.9",
+        "user-agent":
+          "PreciosParaguayBot/0.1 targeted-dry-run (+https://preciosparaguay.local)",
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} al leer ${url}`);
+    }
+
+    return await response.text();
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new Error(`Timeout al leer ${url}`);
+    }
+
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 function searchUrlFor(store: TargetStoreSlug, query: string, limit: number) {
   const encoded = encodeURIComponent(query);
 
@@ -502,8 +809,8 @@ function searchUrlFor(store: TargetStoreSlug, query: string, limit: number) {
 }
 
 function buildTargetProduct(target: TargetDefinition): TargetProduct {
-  const normalized = normalizeProductName(target.query);
-  const name = normalized.name || target.query;
+  const normalized = normalizeProductName(target.name);
+  const name = normalized.name || target.name;
   const brandName = detectTargetBrand(name);
   const match = buildProductMatchIdentity({
     name,
@@ -512,7 +819,11 @@ function buildTargetProduct(target: TargetDefinition): TargetProduct {
   });
 
   return {
-    query: target.query,
+    targetName: target.name,
+    queries: uniqueStrings([target.name, ...target.queries]).slice(
+      0,
+      MAX_QUERIES_PER_TARGET,
+    ),
     store: "target",
     name,
     slug: match.exactSlug,
@@ -864,6 +1175,7 @@ function targetReportCsv(report: TargetReport) {
   return toCsv(
     [
       "target",
+      "query",
       "target_normalized_name",
       "store",
       "product_found",
@@ -879,6 +1191,7 @@ function targetReportCsv(report: TargetReport) {
     ],
     report.results.map((row) => [
       row.target,
+      row.query,
       row.targetNormalizedName,
       row.store,
       row.productFound,
@@ -900,6 +1213,7 @@ function printTargetReport(report: TargetReport) {
   console.log(`- tiendas: ${report.stores.join(", ")}`);
   console.log(`- limite por busqueda/tienda: ${report.limit}`);
   console.log(`- productos objetivo evaluados: ${report.totals.targetsEvaluated}`);
+  console.log(`- queries configuradas: ${report.totals.queriesConfigured}`);
   console.log(`- busquedas ejecutadas: ${report.totals.searchesRun}`);
   console.log(`- productos encontrados: ${report.totals.productsFound}`);
   console.log(`- exact_match encontrados: ${report.totals.exactMatches}`);
@@ -908,6 +1222,9 @@ function printTargetReport(report: TargetReport) {
   console.log(`- variant_capacity: ${report.totals.variantCapacity}`);
   console.log(`- different_model: ${report.totals.differentModel}`);
   console.log(`- false_positive: ${report.totals.falsePositive}`);
+  console.log(
+    `- objetivos con exact_match en mas de una tienda: ${report.totals.targetsWithExactMatchesFromMultipleStores}`,
+  );
   console.log(
     `- tiendas con resultados: ${report.totals.storesWithResults.join(", ") || "ninguna"}`,
   );
@@ -924,7 +1241,7 @@ function printTargetReport(report: TargetReport) {
     console.log("- ejemplos relevantes:");
     for (const row of examples) {
       console.log(
-        `  ${row.target} | ${row.store}: ${row.productNormalizedName} | ${row.classification} | ${row.reason}`,
+        `  ${row.target} | query: ${row.query} | ${row.store}: ${row.productNormalizedName} | ${row.classification} | ${row.reason}`,
       );
     }
   }
@@ -999,6 +1316,10 @@ function uniqueBy<T>(items: T[], getKey: (item: T) => string) {
   }
 
   return Array.from(map.values());
+}
+
+function uniqueStrings(values: string[]) {
+  return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
 }
 
 function intersection(left: string[], right: string[]) {
