@@ -171,8 +171,9 @@ type ClassificationResult = {
   differences: string[];
 };
 
-const REQUEST_TIMEOUT_MS = 6_000;
+const REQUEST_TIMEOUT_MS = 10_000;
 const REQUEST_DELAY_MS = 400;
+const REQUEST_RETRY_DELAY_MS = 900;
 const REPORT_DIR = path.join(process.cwd(), "data", "import");
 const TARGET_REPORT_CSV = path.join(REPORT_DIR, "target-report.csv");
 
@@ -322,8 +323,8 @@ function buildReport({
       differentModel: counts.different_model,
       falsePositive: counts.false_positive,
       targetsWithExactMatchesFromMultipleStores: targetsWithExact.size,
-      warnings: results.reduce((total, row) => total + row.warnings.length, 0),
-      errors: results.reduce((total, row) => total + row.errors.length, 0),
+      warnings: uniqueRows.reduce((total, row) => total + row.warnings.length, 0),
+      errors: uniqueRows.reduce((total, row) => total + row.errors.length, 0),
     },
     targetSummaries: buildTargetSummaries(uniqueRows),
     results: results.sort((left, right) => rowScore(right) - rowScore(left)),
@@ -374,6 +375,9 @@ async function enrichCandidate(candidate: TargetCandidate): Promise<EnrichedCand
   const attributes = extractAttributes({
     text: [
       enrichedName,
+      candidate.productFound,
+      candidate.productNormalizedName,
+      candidate.url,
       detail.shortDescription,
       ...Object.values(specifications),
     ]
@@ -384,17 +388,23 @@ async function enrichCandidate(candidate: TargetCandidate): Promise<EnrichedCand
     category,
     specifications,
     shortDescription: detail.shortDescription,
+    url: candidate.url,
   });
   const matchSource = [
     enrichedName,
     attributes.commercialModel,
     attributes.color.join(" "),
-    attributes.ram.join(" "),
+    attributes.ram.map((value) => `${value} ram`).join(" "),
     attributes.storage.join(" "),
     attributes.connectivity.join(" "),
     attributes.sim.join(" "),
     attributes.versionVariant.join(" "),
-    ...Object.values(specifications).slice(0, 12),
+    specValue(specifications, ["modelo", "model"]),
+    specValue(specifications, ["almacenamiento", "capacidad", "memoria interna"]),
+    specValue(specifications, ["memoria ram", "ram"]),
+    specValue(specifications, ["color"]),
+    specValue(specifications, ["sim"]),
+    specValue(specifications, ["conectividad"]),
   ]
     .filter(Boolean)
     .join(" ");
@@ -876,6 +886,7 @@ function extractAttributes({
   category,
   specifications,
   shortDescription,
+  url,
 }: {
   text: string;
   name: string;
@@ -883,21 +894,35 @@ function extractAttributes({
   category: CategorySlug;
   specifications: Record<string, string>;
   shortDescription: string | null;
+  url: string | null;
 }): EnrichedAttributes {
-  const source = ` ${stripDiacritics(`${name} ${text}`).toLowerCase()} `;
+  const decodedUrl = safeDecodeURIComponent(url ?? "");
+  const source = ` ${stripDiacritics(`${name} ${text} ${decodedUrl}`).toLowerCase()} `;
+  const nameSource = ` ${stripDiacritics(
+    [
+      name,
+      shortDescription,
+      decodedUrl,
+      specValue(specifications, ["modelo", "model"]),
+      specValue(specifications, ["color"]),
+      specValue(specifications, ["sim"]),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  ).toLowerCase()} `;
   return {
     sku:
       specValue(specifications, ["sku", "codigo", "cod", "cod."]) ??
-      extractSku(name),
+      extractSku(`${name} ${decodedUrl}`),
     commercialModel:
       specValue(specifications, ["modelo", "model"]) ??
-      extractCommercialModel(name, brand),
-    color: extractColors(source, specifications),
+      extractCommercialModel(`${name} ${decodedUrl}`, brand),
+    color: extractColors(nameSource, specifications),
     ram: extractRam(source, specifications, category),
     storage: extractStorage(source, specifications, category),
-    connectivity: extractConnectivity(source, specifications),
+    connectivity: extractConnectivity(source, specifications, category),
     sim: extractSim(source, specifications),
-    versionVariant: extractVersionVariant(source),
+    versionVariant: extractVersionVariant(nameSource),
     shortDescription,
     specifications,
   };
@@ -909,8 +934,8 @@ function extractColors(source: string, specifications: Record<string, string>) {
   ).toLowerCase()} `;
   const colors = new Set<string>();
   const colorAliases: Array<{ canonical: string; aliases: string[] }> = [
-    { canonical: "black", aliases: ["black", "negro", "negra"] },
-    { canonical: "white", aliases: ["white", "blanco", "blanca"] },
+    { canonical: "black", aliases: ["black", "negro", "negra", "preto"] },
+    { canonical: "white", aliases: ["white", "blanco", "blanca", "branco"] },
     { canonical: "blue", aliases: ["blue", "azul", "marino", "ultramarine"] },
     { canonical: "purple", aliases: ["purple", "purpura", "violeta", "violet"] },
     { canonical: "pink", aliases: ["pink", "rosa", "rose"] },
@@ -941,14 +966,20 @@ function extractRam(
 ) {
   if (category === "accesorios") return [];
   const values = new Set<string>();
-  const ramSource = `${source} ${stripDiacritics(
+  const ramSource = normalizeCapacityText(`${source} ${stripDiacritics(
     specValue(specifications, ["memoria ram", "ram"]) ?? "",
-  ).toLowerCase()}`;
-  for (const match of ramSource.matchAll(/\b(\d+)\s*gb\s*(?:ram|memoria ram)\b/gi)) {
-    values.add(`${Number(match[1])}gb`);
+  ).toLowerCase()}`);
+  for (const match of ramSource.matchAll(/\b(\d{1,2})\s*gb?\s*[+/]\s*(\d{2,4}|1|2)\s*(tb|gb)?\b/gi)) {
+    addRam(values, match[1]);
   }
-  for (const match of ramSource.matchAll(/\b(\d+)\s*gb\s*[+/]\s*(\d+)\s*(gb|tb)\b/gi)) {
-    values.add(`${Number(match[1])}gb`);
+  for (const match of ramSource.matchAll(/\b(64|128|256|512)\s*gb\s*(4|6|8|12|16|24|32)\s*gb[-_\s]*ram\b/gi)) {
+    addRam(values, match[2]);
+  }
+  for (const match of ramSource.matchAll(/\b(\d{1,2})\s*gb[-_\s]*(?:ram|memoria ram|de ram)\b/gi)) {
+    addRam(values, match[1]);
+  }
+  for (const match of ramSource.matchAll(/\b(?:ram|memoria ram)\s*(\d{1,2})\s*gb\b/gi)) {
+    addRam(values, match[1]);
   }
   return Array.from(values).sort(sortSpecValues);
 }
@@ -959,14 +990,41 @@ function extractStorage(
   category: CategorySlug,
 ) {
   const values = new Set<string>();
-  const storageSource = `${source} ${stripDiacritics(
+  const directStorageSource = stripDiacritics(
     specValue(specifications, [
       "almacenamiento",
       "almacenamiento interno",
       "capacidad",
       "memoria interna",
+      "disco",
+      "ssd",
     ]) ?? "",
-  ).toLowerCase()}`;
+  ).toLowerCase();
+  collectStorageValues(values, directStorageSource, category);
+  if (values.size > 0) return Array.from(values).sort(sortSpecValues);
+
+  const storageSource = normalizeCapacityText(`${source} ${directStorageSource}`);
+  collectStorageValues(values, storageSource, category);
+  return Array.from(values).sort(sortSpecValues);
+}
+
+function collectStorageValues(
+  values: Set<string>,
+  storageSource: string,
+  category: CategorySlug,
+) {
+  for (const match of storageSource.matchAll(/\b(\d{1,2})\s*gb?\s*[+/]\s*(\d{2,4}|1|2)\s*(tb|gb)?\b/gi)) {
+    const amount = Number(match[2]);
+    const unit = (match[3] ?? "gb").toLowerCase();
+    if (unit === "tb" || amount <= 2) {
+      values.add(`${amount}tb`);
+    } else if (amount >= 32) {
+      values.add(`${amount}gb`);
+    }
+  }
+  for (const match of storageSource.matchAll(/\b(64|128|256|512)\s*gb\s*(4|6|8|12|16|24|32)\s*gb[-_\s]*ram\b/gi)) {
+    values.add(`${Number(match[1])}gb`);
+  }
   for (const match of storageSource.matchAll(/\b(\d+)\s*(tb|gb)\b/gi)) {
     const amount = Number(match[1]);
     const unit = match[2].toLowerCase();
@@ -976,10 +1034,18 @@ function extractStorage(
       values.add(`${amount}gb`);
     }
   }
-  return Array.from(values).sort(sortSpecValues);
+  if (category === "accesorios") {
+    for (const match of storageSource.matchAll(/\b(\d{1,3}(?:[.,]\d{3})+|\d{4,6})\s*mah\b/gi)) {
+      values.add(`${Number(match[1].replace(/[.,]/g, ""))}mah`);
+    }
+  }
 }
 
-function extractConnectivity(source: string, specifications: Record<string, string>) {
+function extractConnectivity(
+  source: string,
+  specifications: Record<string, string>,
+  category: CategorySlug,
+) {
   const value = `${source} ${stripDiacritics(
     specValue(specifications, ["conectividad"]) ?? "",
   ).toLowerCase()}`;
@@ -987,9 +1053,9 @@ function extractConnectivity(source: string, specifications: Record<string, stri
   if (/\b5g\b/i.test(value)) values.add("5g");
   if (/\b4g\b/i.test(value)) values.add("4g");
   if (/\blte\b/i.test(value)) values.add("lte");
-  if (/\bnfc\b/i.test(value)) values.add("nfc");
-  if (/\bwifi\b|\bwi-fi\b/i.test(value)) values.add("wifi");
-  if (/\bbluetooth\b|\bbt\b/i.test(value)) values.add("bluetooth");
+  if (category !== "celulares" && /\bwifi\b|\bwi-fi\b/i.test(value)) {
+    values.add("wifi");
+  }
   return Array.from(values).sort();
 }
 
@@ -998,10 +1064,12 @@ function extractSim(source: string, specifications: Record<string, string>) {
     specValue(specifications, ["sim"]) ?? "",
   ).toLowerCase()}`;
   const values = new Set<string>();
-  if (/\bdual\s*sim\b/i.test(value)) values.add("dual-sim");
-  if (/\bnano\s*sim\b/i.test(value)) values.add("nano-sim");
+  if (/\bdual\s*sim\b|\bdual\b/i.test(value)) values.add("dual-sim");
+  if (/\bnano(?:\s*sim)?\b|\bchip\s*fisico\b|\bchip\s*fi?sico\b/i.test(value)) {
+    values.add("nano-sim");
+  }
   if (/\bsingle\s*sim\b/i.test(value)) values.add("single-sim");
-  if (/\besim\b|\be-sim\b/i.test(value)) values.add("esim");
+  if (/\besim\b|\be-sim\b|\be\s*sim\b/i.test(value)) values.add("esim");
   return Array.from(values).sort();
 }
 
@@ -1024,6 +1092,20 @@ function extractVersionVariant(source: string) {
     if (pattern.test(source)) variants.add(label);
   }
   return Array.from(variants).sort();
+}
+
+function normalizeCapacityText(value: string) {
+  return value
+    .replace(/\b(\d{1,2})\s*gb\s*[+/]\s*(\d{2,4}|1|2)\s*(gb|tb)\b/gi, "$1GB/$2$3")
+    .replace(/\b(\d{1,2})\s*[+/]\s*(\d{2,4})\b/g, "$1GB/$2GB")
+    .replace(/\b(\d{1,3})[.,](\d{3})\s*mah\b/gi, "$1$2mAh");
+}
+
+function addRam(values: Set<string>, value: string) {
+  const amount = Number(value);
+  if ([4, 6, 8, 12, 16, 24, 32].includes(amount)) {
+    values.add(`${amount}gb`);
+  }
 }
 
 function detectedAttributeKeys(attributes: EnrichedAttributes) {
@@ -1317,6 +1399,17 @@ function printReport(report: TargetEnrichReport) {
 }
 
 async function fetchDetailHtml(url: string) {
+  try {
+    return await fetchDetailHtmlOnce(url);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!message.startsWith("Timeout")) throw error;
+    await delay(REQUEST_RETRY_DELAY_MS);
+    return fetchDetailHtmlOnce(url);
+  }
+}
+
+async function fetchDetailHtmlOnce(url: string) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -1646,6 +1739,14 @@ function cleanText(value: string) {
     .trim();
 }
 
+function safeDecodeURIComponent(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function stripDiacritics(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 }
@@ -1658,10 +1759,38 @@ function hasWord(source: string, word: string) {
 
 function extractCommercialModel(name: string, brand: string) {
   const withoutBrand = name.replace(new RegExp(escapeRegExp(brand), "ig"), " ");
-  const modelCode = name.match(/\b([A-Z]{1,5}-?[A-Z]?\d{2,6}[A-Z0-9-]*)\b/);
-  if (modelCode) return modelCode[1];
+  const modelCode = extractModelCodes(name)[0];
+  if (modelCode) return modelCode.toUpperCase();
   const normalized = normalizeProductName(withoutBrand).name;
   return normalized.split(" ").slice(0, 5).join(" ") || null;
+}
+
+function extractModelCodes(source: string) {
+  const codes = new Set<string>();
+  const patterns = [
+    /\b(sm-[a-z]\d{3}[a-z0-9]*)\b/gi,
+    /\b(a\d{4})\b/gi,
+    /\b([a-z]{2,5}\d{2,5}[a-z0-9]{0,4})\b/gi,
+    /\b(rtx\s*\d{4})\b/gi,
+    /\b(\d{2}[a-z]{2}\d{2}[a-z0-9]{4})\b/gi,
+  ];
+
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) {
+      const code = match[1].replace(/\s+/g, "").toLowerCase();
+      if (isUsefulModelCode(code)) codes.add(code);
+    }
+  }
+
+  return Array.from(codes).sort();
+}
+
+function isUsefulModelCode(code: string) {
+  if (/^\d+$/.test(code)) return false;
+  if (/^(iphone|galaxy|redmi|poco|tune|wifi|esim|nano|ram|gb|tb)$/.test(code)) {
+    return false;
+  }
+  return /\d/.test(code) && code.length >= 4;
 }
 
 function extractSku(name: string) {

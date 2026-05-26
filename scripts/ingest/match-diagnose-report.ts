@@ -149,6 +149,17 @@ type TargetSummary = {
     score: number;
     reason: string;
   }>;
+  bestPairsNeedingConfirmation: Array<{
+    storeA: TargetStoreSlug;
+    productA: string;
+    storeB: TargetStoreSlug;
+    productB: string;
+    suggestion: ActionSuggestion;
+    score: number;
+    blockingDifferences: string[];
+  }>;
+  previousNeedsCapacityConfirmation: number | null;
+  needsCapacityConfirmationDelta: number | null;
   diagnosis: string;
 };
 
@@ -173,6 +184,8 @@ type DiagnoseReport = {
     safeExactCandidate: number;
     needsColorConfirmation: number;
     needsCapacityConfirmation: number;
+    previousNeedsCapacityConfirmation: number | null;
+    needsCapacityConfirmationDelta: number | null;
     warnings: number;
     errors: number;
   };
@@ -197,6 +210,7 @@ const SOURCE_REPORT_PATH = path.join(REPORT_DIR, "target-enrich-report.json");
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const source = await readSourceReport(SOURCE_REPORT_PATH);
+  const previousReport = await readPreviousDiagnoseReport();
   const filtered = source.results.filter((row) =>
     options.stores.includes(row.candidate.store),
   );
@@ -207,6 +221,7 @@ async function main() {
     uniqueCandidates,
     pairs,
     sourceRowsRead: filtered.length,
+    previousReport,
   });
 
   await writeReport(report);
@@ -331,7 +346,9 @@ function classifyPair(left: SourceRow, right: SourceRow): ClassificationResult {
         sharedSignals,
         blockingDifferences,
         missingAttributes,
-        suggestion: "needs_capacity_confirmation",
+        suggestion: needsCapacityConfirmation(left, right, blockingDifferences)
+          ? "needs_capacity_confirmation"
+          : "different_model",
         score: score.value,
         scoreExplanation: score.explanation,
       };
@@ -345,7 +362,9 @@ function classifyPair(left: SourceRow, right: SourceRow): ClassificationResult {
         sharedSignals,
         blockingDifferences,
         missingAttributes,
-        suggestion: "needs_color_confirmation",
+        suggestion: hasColorMissing(blockingDifferences)
+          ? "needs_color_confirmation"
+          : "different_model",
         score: score.value,
         scoreExplanation: score.explanation,
       };
@@ -360,7 +379,7 @@ function classifyPair(left: SourceRow, right: SourceRow): ClassificationResult {
       sharedSignals,
       blockingDifferences,
       missingAttributes,
-      suggestion: blockingDifferences.some(isCapacityDifference)
+      suggestion: needsCapacityConfirmation(left, right, blockingDifferences)
         ? "needs_capacity_confirmation"
         : "different_model",
       score: score.value,
@@ -387,11 +406,13 @@ function buildReport({
   uniqueCandidates,
   pairs,
   sourceRowsRead,
+  previousReport,
 }: {
   options: Options;
   uniqueCandidates: SourceRow[];
   pairs: DiagnosticPair[];
   sourceRowsRead: number;
+  previousReport: DiagnoseReport | null;
 }): DiagnoseReport {
   const counts = countPairs(pairs);
   const suggestionCounts = countSuggestions(pairs);
@@ -423,23 +444,42 @@ function buildReport({
       safeExactCandidate: suggestionCounts.safe_exact_candidate,
       needsColorConfirmation: suggestionCounts.needs_color_confirmation,
       needsCapacityConfirmation: suggestionCounts.needs_capacity_confirmation,
+      previousNeedsCapacityConfirmation:
+        previousReport?.totals.needsCapacityConfirmation ?? null,
+      needsCapacityConfirmationDelta:
+        previousReport === null
+          ? null
+          : suggestionCounts.needs_capacity_confirmation -
+            previousReport.totals.needsCapacityConfirmation,
       warnings,
       errors,
     },
-    targetSummaries: buildTargetSummaries(uniqueCandidates, pairs),
+    targetSummaries: buildTargetSummaries(uniqueCandidates, pairs, previousReport),
     pairs,
   };
 }
 
-function buildTargetSummaries(rows: SourceRow[], pairs: DiagnosticPair[]) {
+function buildTargetSummaries(
+  rows: SourceRow[],
+  pairs: DiagnosticPair[],
+  previousReport: DiagnoseReport | null,
+) {
   const rowsByTarget = groupBy(rows, (row) => row.candidate.target);
   const pairsByTarget = groupBy(pairs, (pair) => pair.target);
+  const previousSummaryByTarget = new Map(
+    (previousReport?.targetSummaries ?? []).map((summary) => [
+      summary.target,
+      summary,
+    ]),
+  );
 
   return Array.from(rowsByTarget.entries())
     .map(([target, targetRows]): TargetSummary => {
       const targetPairs = pairsByTarget.get(target) ?? [];
       const pairCounts = countPairs(targetPairs);
       const suggestionCounts = countSuggestions(targetPairs);
+      const previousNeeds =
+        previousSummaryByTarget.get(target)?.needsCapacityConfirmation ?? null;
       const storesCompared = uniqueSorted(
         targetRows.map((row) => row.candidate.store),
       );
@@ -469,6 +509,27 @@ function buildTargetSummaries(rows: SourceRow[], pairs: DiagnosticPair[]) {
           score: pair.score,
           reason: pair.reason,
         })),
+        bestPairsNeedingConfirmation: targetPairs
+          .filter(
+            (pair) =>
+              pair.suggestion === "needs_capacity_confirmation" ||
+              pair.suggestion === "needs_color_confirmation",
+          )
+          .slice(0, 5)
+          .map((pair) => ({
+            storeA: pair.storeA,
+            productA: pair.productA,
+            storeB: pair.storeB,
+            productB: pair.productB,
+            suggestion: pair.suggestion,
+            score: pair.score,
+            blockingDifferences: pair.blockingDifferences,
+          })),
+        previousNeedsCapacityConfirmation: previousNeeds,
+        needsCapacityConfirmationDelta:
+          previousNeeds === null
+            ? null
+            : suggestionCounts.needs_capacity_confirmation - previousNeeds,
         diagnosis: targetDiagnosis(targetPairs),
       };
     })
@@ -541,6 +602,9 @@ function sharedSignalsFor(left: SourceRow, right: SourceRow) {
   ) {
     signals.add(`commercial_model:${left.attributes.commercialModel}`);
   }
+  for (const code of intersection(modelCodesFor(left), modelCodesFor(right))) {
+    signals.add(`model_code:${code}`);
+  }
   for (const token of intersection(modelTokens(left.match), modelTokens(right.match))) {
     signals.add(`token:${token}`);
   }
@@ -581,18 +645,7 @@ function blockingDifferencesFor(left: SourceRow, right: SourceRow) {
   );
   pushDifference(differences, "sim", left.match.sim, right.match.sim);
   pushDifference(differences, "variant", left.match.accessorySpecs, right.match.accessorySpecs);
-  pushDifference(
-    differences,
-    "commercial_model",
-    valueList(left.attributes.commercialModel),
-    valueList(right.attributes.commercialModel),
-  );
-  pushDifference(
-    differences,
-    "sku",
-    valueList(left.attributes.sku),
-    valueList(right.attributes.sku),
-  );
+  pushModelCodeDifference(differences, left, right);
   return differences;
 }
 
@@ -634,7 +687,7 @@ function addMissing(
   values: string[],
 ) {
   if (values.length > 0) return;
-  missing.push(`${field}_missing_${side.toLowerCase()}`);
+  missing.push(`${field}_missing_in_${side.toLowerCase()}`);
 }
 
 function scorePair(
@@ -757,14 +810,84 @@ function hasColorDifference(left: string[], right: string[]) {
   return !sameSet(left, right);
 }
 
-function isCapacityDifference(value: string) {
+function needsCapacityConfirmation(
+  left: SourceRow,
+  right: SourceRow,
+  differences: string[],
+) {
+  return differences.some((difference) => {
+    if (difference.startsWith("connectivity_missing_")) return false;
+    if (difference.startsWith("ram_missing_") && isApplePhonePair(left, right)) {
+      return false;
+    }
+    return isCapacityMissingDifference(difference);
+  });
+}
+
+function hasColorMissing(differences: string[]) {
+  return differences.some((difference) => difference.startsWith("color_missing_"));
+}
+
+function isCapacityMissingDifference(value: string) {
   return (
-    value.startsWith("storage:") ||
-    value.startsWith("ram:") ||
-    value.startsWith("connectivity:") ||
-    value.startsWith("sim:") ||
-    value.startsWith("variant:")
+    value.startsWith("storage_missing_") ||
+    value.startsWith("ram_missing_") ||
+    value.startsWith("sim_missing_") ||
+    value.startsWith("variant_missing_")
   );
+}
+
+function isApplePhonePair(left: SourceRow, right: SourceRow) {
+  return (
+    left.category === "celulares" &&
+    right.category === "celulares" &&
+    normalizeKey(left.brand) === "apple" &&
+    normalizeKey(right.brand) === "apple" &&
+    left.match.modelKey.includes("iphone") &&
+    right.match.modelKey.includes("iphone")
+  );
+}
+
+function modelCodesFor(row: SourceRow) {
+  return extractModelCodes(
+    [
+      row.enrichedProduct,
+      row.candidate.productNormalizedName,
+      row.attributes.commercialModel,
+      row.match.modelKey,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+}
+
+function extractModelCodes(source: string) {
+  const codes = new Set<string>();
+  const normalized = stripDiacritics(source).toLowerCase();
+  const patterns = [
+    /\b(sm-[a-z]\d{3}[a-z0-9]*)\b/gi,
+    /\b(a\d{4})\b/gi,
+    /\b([a-z]{2,5}\d{2,5}[a-z0-9]{0,4})\b/gi,
+    /\b(rtx\s*\d{4})\b/gi,
+    /\b(\d{2}[a-z]{2}\d{2}[a-z0-9]{4})\b/gi,
+  ];
+
+  for (const pattern of patterns) {
+    for (const match of normalized.matchAll(pattern)) {
+      const code = match[1].replace(/\s+/g, "");
+      if (isUsefulModelCode(code)) codes.add(code);
+    }
+  }
+
+  return Array.from(codes).sort();
+}
+
+function isUsefulModelCode(code: string) {
+  if (/^\d+$/.test(code)) return false;
+  if (/^(iphone|galaxy|redmi|poco|tune|wifi|esim|nano|ram|gb|tb)$/.test(code)) {
+    return false;
+  }
+  return /\d/.test(code) && code.length >= 4;
 }
 
 function pushDifference(
@@ -776,9 +899,29 @@ function pushDifference(
   const cleanLeft = cleanValues(left);
   const cleanRight = cleanValues(right);
   if (sameSet(cleanLeft, cleanRight)) return;
-  differences.push(
-    `${label}: ${cleanLeft.join("+") || "none"} != ${cleanRight.join("+") || "none"}`,
-  );
+  const code = differenceCode(label, cleanLeft, cleanRight);
+  differences.push(`${code}: ${cleanLeft.join("+") || "none"} != ${cleanRight.join("+") || "none"}`);
+}
+
+function pushModelCodeDifference(
+  differences: string[],
+  left: SourceRow,
+  right: SourceRow,
+) {
+  const leftCodes = modelCodesFor(left);
+  const rightCodes = modelCodesFor(right);
+  if (leftCodes.length === 0 && rightCodes.length === 0) return;
+  if (intersection(leftCodes, rightCodes).length > 0) return;
+  pushDifference(differences, "model_code", leftCodes, rightCodes);
+}
+
+function differenceCode(label: string, left: string[], right: string[]) {
+  if (left.length === 0 && right.length > 0) return `${label}_missing_in_a`;
+  if (right.length === 0 && left.length > 0) return `${label}_missing_in_b`;
+  if (label === "model" || label === "model_code" || label === "commercial_model") {
+    return "model_code_conflict";
+  }
+  return `${label}_conflict`;
 }
 
 function topBlockingDifferences(pairs: DiagnosticPair[]) {
@@ -850,6 +993,19 @@ async function readSourceReport(filePath: string): Promise<SourceReport> {
     );
   }
   return parsed;
+}
+
+async function readPreviousDiagnoseReport(): Promise<DiagnoseReport | null> {
+  try {
+    const raw = await readFile(
+      path.join(REPORT_DIR, "match-diagnose-report.json"),
+      "utf8",
+    );
+    const parsed = JSON.parse(raw) as DiagnoseReport;
+    return parsed?.totals ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 async function writeReport(report: DiagnoseReport) {
@@ -937,8 +1093,11 @@ function diagnoseSummaryCsv(report: DiagnoseReport) {
       "safe_exact_candidate",
       "needs_color_confirmation",
       "needs_capacity_confirmation",
+      "previous_needs_capacity_confirmation",
+      "needs_capacity_confirmation_delta",
       "top_blocking_differences",
       "best_pairs",
+      "best_pairs_needing_confirmation",
       "diagnosis",
     ],
     report.targetSummaries.map((summary) => [
@@ -955,11 +1114,19 @@ function diagnoseSummaryCsv(report: DiagnoseReport) {
       String(summary.safeExactCandidate),
       String(summary.needsColorConfirmation),
       String(summary.needsCapacityConfirmation),
+      String(summary.previousNeedsCapacityConfirmation ?? ""),
+      String(summary.needsCapacityConfirmationDelta ?? ""),
       summary.topBlockingDifferences.join("|"),
       summary.bestPairs
         .map(
           (pair) =>
             `${pair.storeA}: ${pair.productA} <> ${pair.storeB}: ${pair.productB} (${pair.classification}, ${pair.suggestion}, score ${pair.score})`,
+        )
+        .join(" | "),
+      summary.bestPairsNeedingConfirmation
+        .map(
+          (pair) =>
+            `${pair.storeA}: ${pair.productA} <> ${pair.storeB}: ${pair.productB} (${pair.suggestion}, score ${pair.score}, blocks ${pair.blockingDifferences.join(";")})`,
         )
         .join(" | "),
       summary.diagnosis,
@@ -991,6 +1158,14 @@ function printReport(report: DiagnoseReport) {
   console.log(
     `- needs_capacity_confirmation: ${report.totals.needsCapacityConfirmation}`,
   );
+  if (report.totals.previousNeedsCapacityConfirmation !== null) {
+    console.log(
+      `- needs_capacity_confirmation anterior: ${report.totals.previousNeedsCapacityConfirmation}`,
+    );
+    console.log(
+      `- cambio needs_capacity_confirmation: ${report.totals.needsCapacityConfirmationDelta}`,
+    );
+  }
   console.log(`- warnings: ${report.totals.warnings}`);
   console.log(`- errores: ${report.totals.errors}`);
   console.log("- JSON: data/import/match-diagnose-report.json");

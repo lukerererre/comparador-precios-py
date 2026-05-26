@@ -464,7 +464,7 @@ export function buildProductMatchIdentity({
   const colors = extractColors(source);
   const storage = extractStorage(source, categorySlug);
   const ram = extractRam(source, categorySlug);
-  const connectivity = extractConnectivity(source);
+  const connectivity = extractConnectivity(source, categorySlug);
   const sim = extractSim(source);
   const accessorySpecs =
     categorySlug === "accesorios" ? extractAccessorySpecs(source) : [];
@@ -655,9 +655,9 @@ function normalizeSpecs(value: string) {
 }
 
 const colorPattern =
-  /\b(black|negro|negra|white|blanco|blanca|blue|azul|marino|silver|gris|gray|grey|graphite|grafito|purple|purpura|violeta|pink|rosa|rose|gold|dorado|verde|green|red|rojo|amarillo|yellow|orange|naranja|titanium|titanio|natural|midnight|starlight|space gray|space grey)\b/i;
+  /\b(black|negro|negra|preto|white|blanco|blanca|branco|blue|azul|marino|silver|plata|plateado|gris|gray|grey|graphite|grafito|purple|purpura|violeta|violet|pink|rosa|rose|gold|dorado|verde|green|red|rojo|roja|amarillo|yellow|orange|naranja|titanium|titanio|natural|midnight|starlight|space gray|space grey)\b/i;
 const colorPatternGlobal =
-  /\b(black|negro|negra|white|blanco|blanca|blue|azul|marino|silver|gris|gray|grey|graphite|grafito|purple|purpura|violeta|pink|rosa|rose|gold|dorado|verde|green|red|rojo|amarillo|yellow|orange|naranja|titanium|titanio|natural|midnight|starlight|space gray|space grey)\b/gi;
+  /\b(black|negro|negra|preto|white|blanco|blanca|branco|blue|azul|marino|silver|plata|plateado|gris|gray|grey|graphite|grafito|purple|purpura|violeta|violet|pink|rosa|rose|gold|dorado|verde|green|red|rojo|roja|amarillo|amarilla|yellow|orange|naranja|titanium|titanio|natural|midnight|starlight|space gray|space grey)\b/gi;
 
 function hasColorToken(value: string) {
   return colorPattern.test(stripDiacritics(value));
@@ -683,13 +683,13 @@ function exactOfferDuplicateKey(item: NormalizedItem) {
 }
 
 const colorAliases: Array<{ canonical: string; aliases: string[] }> = [
-  { canonical: "black", aliases: ["black", "negro", "negra"] },
-  { canonical: "white", aliases: ["white", "blanco", "blanca"] },
+  { canonical: "black", aliases: ["black", "negro", "negra", "preto"] },
+  { canonical: "white", aliases: ["white", "blanco", "blanca", "branco"] },
   { canonical: "blue", aliases: ["blue", "azul", "marino", "ultramarine"] },
   { canonical: "purple", aliases: ["purple", "purpura", "violeta", "violet"] },
   { canonical: "pink", aliases: ["pink", "rosa", "rose"] },
   { canonical: "gray", aliases: ["gray", "grey", "gris", "grafito", "graphite"] },
-  { canonical: "silver", aliases: ["silver", "plateado"] },
+  { canonical: "silver", aliases: ["silver", "plata", "plateado"] },
   { canonical: "gold", aliases: ["gold", "dorado"] },
   { canonical: "green", aliases: ["green", "verde"] },
   { canonical: "red", aliases: ["red", "rojo", "roja"] },
@@ -719,8 +719,23 @@ function extractColors(source: string) {
 
 function extractStorage(source: string, categorySlug: CategorySlug) {
   const values = new Set<string>();
+  const normalized = normalizeCapacityText(source);
 
-  for (const match of source.matchAll(/\b(\d+)\s*(tb|gb)\b/gi)) {
+  for (const match of normalized.matchAll(/\b(\d{1,2})\s*gb?\s*[+/]\s*(\d{2,4}|1|2)\s*(tb|gb)?\b/gi)) {
+    const amount = Number(match[2]);
+    const unit = (match[3] ?? "gb").toLowerCase();
+    if (unit === "tb" || amount <= 2) {
+      values.add(`${amount}tb`);
+    } else if (amount >= 32) {
+      values.add(`${amount}gb`);
+    }
+  }
+
+  for (const match of normalized.matchAll(/\b(64|128|256|512)\s*gb\s*(4|6|8|12|16|24|32)\s*gb[-_\s]*ram\b/gi)) {
+    values.add(`${Number(match[1])}gb`);
+  }
+
+  for (const match of normalized.matchAll(/\b(\d+)\s*(tb|gb)\b/gi)) {
     const amount = Number(match[1]);
     const unit = match[2].toLowerCase();
     if (unit === "tb") {
@@ -738,6 +753,12 @@ function extractStorage(source: string, categorySlug: CategorySlug) {
     if (amount >= 32) values.add(`${amount}gb`);
   }
 
+  if (categorySlug === "accesorios") {
+    for (const match of normalized.matchAll(/\b(\d{1,3}(?:[.,]\d{3})+|\d{4,6})\s*mah\b/gi)) {
+      values.add(`${Number(match[1].replace(/[.,]/g, ""))}mah`);
+    }
+  }
+
   return Array.from(values).sort(sortSpecValues);
 }
 
@@ -745,32 +766,46 @@ function extractRam(source: string, categorySlug: CategorySlug) {
   if (categorySlug === "accesorios") return [];
 
   const values = new Set<string>();
+  const normalized = normalizeCapacityText(source);
 
-  for (const match of source.matchAll(/\b(\d+)\s*gb\s*\/\s*(\d+)\s*(gb|tb)\b/gi)) {
-    values.add(`${Number(match[1])}gb`);
+  for (const match of normalized.matchAll(/\b(\d{1,2})\s*gb?\s*[+/]\s*(\d{2,4}|1|2)\s*(tb|gb)?\b/gi)) {
+    addRam(values, match[1]);
   }
 
-  for (const match of source.matchAll(/\b(\d+)\s*gb\s*(?:ram|memoria ram)\b/gi)) {
-    values.add(`${Number(match[1])}gb`);
+  for (const match of normalized.matchAll(/\b(64|128|256|512)\s*gb\s*(4|6|8|12|16|24|32)\s*gb[-_\s]*ram\b/gi)) {
+    addRam(values, match[2]);
+  }
+
+  for (const match of normalized.matchAll(/\b(\d{1,2})\s*gb[-_\s]*(?:ram|memoria ram|de ram)\b/gi)) {
+    addRam(values, match[1]);
+  }
+
+  for (const match of normalized.matchAll(/\b(?:ram|memoria ram)\s*(\d{1,2})\s*gb\b/gi)) {
+    addRam(values, match[1]);
   }
 
   return Array.from(values).sort(sortSpecValues);
 }
 
-function extractConnectivity(source: string) {
+function extractConnectivity(source: string, categorySlug: CategorySlug) {
   const values = new Set<string>();
   if (/\b5g\b/i.test(source)) values.add("5g");
   if (/\b4g\b/i.test(source)) values.add("4g");
   if (/\blte\b/i.test(source)) values.add("lte");
-  if (/\bwifi\b|\bwi-fi\b/i.test(source)) values.add("wifi");
+  if (categorySlug !== "celulares" && /\bwifi\b|\bwi-fi\b/i.test(source)) {
+    values.add("wifi");
+  }
   return Array.from(values).sort();
 }
 
 function extractSim(source: string) {
   const values = new Set<string>();
-  if (/\bdual\s*sim\b/i.test(source)) values.add("dual-sim");
+  if (/\bdual\s*sim\b|\bdual\b/i.test(source)) values.add("dual-sim");
   if (/\bsingle\s*sim\b/i.test(source)) values.add("single-sim");
-  if (/\besim\b|\be-sim\b/i.test(source)) values.add("esim");
+  if (/\bnano(?:\s*sim)?\b|\bchip\s*fisico\b|\bchip\s*fi?sico\b/i.test(source)) {
+    values.add("nano-sim");
+  }
+  if (/\besim\b|\be-sim\b|\be\s*sim\b/i.test(source)) values.add("esim");
   return Array.from(values).sort();
 }
 
@@ -782,6 +817,9 @@ function extractAccessorySpecs(source: string) {
   }
   for (const match of source.matchAll(/\b(\d+)\s*(hz|mah|mm|cm|m)\b/gi)) {
     specs.add(`${Number(match[1])}${match[2].toLowerCase()}`);
+  }
+  for (const match of source.matchAll(/\b(\d{1,3}(?:[.,]\d{3})+|\d{4,6})\s*mah\b/gi)) {
+    specs.add(`${Number(match[1].replace(/[.,]/g, ""))}mah`);
   }
 
   const connectors = [
@@ -828,6 +866,9 @@ function buildModelKey({
   sim: string[];
   accessorySpecs: string[];
 }) {
+  const structuredKey = structuredModelKey(source, categorySlug);
+  if (structuredKey) return structuredKey;
+
   let value = ` ${source} `;
   const removals = [
     brandName,
@@ -843,6 +884,10 @@ function buildModelKey({
     "telefono celular",
     "dual sim",
     "single sim",
+    "nano sim",
+    "chip fisico",
+    "chip físico",
+    "nano",
     "global",
     "latam",
     "wifi",
@@ -852,6 +897,18 @@ function buildModelKey({
     "4g",
     "gb",
     "tb",
+    "ram",
+    "memoria",
+    "compra",
+    "comprar",
+    "comprá",
+    "compre",
+    "subtotal",
+    "precio",
+    "gs",
+    "anatel",
+    "garantia",
+    "garantía",
   ];
 
   for (const removal of removals) {
@@ -862,7 +919,9 @@ function buildModelKey({
   value = value
     .replace(/\b\d+\s*gb\s*\/\s*\d+\s*(gb|tb)\b/gi, " ")
     .replace(/\b\d+\s*(gb|tb|w|hz|mah|mm|cm|m)\b/gi, " ")
-    .replace(/\b(black|negro|negra|white|blanco|blanca|blue|azul|marino|silver|gris|gray|grey|graphite|grafito|purple|purpura|violeta|violet|pink|rosa|rose|gold|dorado|verde|green|red|rojo|roja|amarillo|amarilla|yellow|orange|naranja|titanium|titanio|natural|midnight|starlight|ultramarine)\b/gi, " ")
+    .replace(/\b\d{5,8}(?:-\d)?\b/g, " ")
+    .replace(/\b\d{1,2}[-_:]\d{2}\s*hs\b/gi, " ")
+    .replace(/\b(black|negro|negra|preto|white|blanco|blanca|branco|blue|azul|marino|silver|plata|gris|gray|grey|graphite|grafito|purple|purpura|violeta|violet|pink|rosa|rose|gold|dorado|verde|green|red|rojo|roja|amarillo|amarilla|yellow|orange|naranja|titanium|titanio|natural|midnight|starlight|ultramarine)\b/gi, " ")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 
@@ -875,6 +934,154 @@ function buildModelKey({
   }
 
   return slugify(tokens.slice(0, 10).join(" "));
+}
+
+function structuredModelKey(source: string, categorySlug: CategorySlug) {
+  const value = normalizeCapacityText(source);
+  const modelCodes = extractModelCodes(value);
+
+  const iphone = value.match(/\biphone\s*(\d{1,2}e?)\s*(pro\s*max|pro|max|plus)?\b/i);
+  if (iphone) {
+    return slugify(
+      [
+        "iphone",
+        iphone[1],
+        iphone[2]?.replace(/\s+/g, "-"),
+        firstMatchingCode(modelCodes, /^a\d{4}$/i),
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  const ipad = value.match(/\bipad\s*(?:de\s*)?(?:(\d{1,2})(?:ma|a)?\s*generacion|(\d{1,2})(?:th|st|nd|rd)?\s*gen|air|pro|mini)?\b/i);
+  if (ipad) {
+    return slugify(
+      [
+        "ipad",
+        ipad[1] ? `${ipad[1]}gen` : ipad[2] ? `${ipad[2]}gen` : null,
+        firstMatchingCode(modelCodes, /^a\d{4}$/i),
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  const galaxy = value.match(/\bgalaxy\s*((?:s|a|m)\d{2,3})(?:\s*(ultra|plus|fe))?\b/i);
+  if (galaxy) {
+    return slugify(
+      [
+        "galaxy",
+        galaxy[1],
+        galaxy[2],
+        firstMatchingCode(modelCodes, /^sm-[a-z]\d{3}[a-z0-9]*$/i),
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  const poco = value.match(/\bpoco\s+([a-z]\d{1,2}(?:\s*pro|\s*plus|\s*ultra)?)\b/i);
+  if (poco) return slugify(["poco", poco[1]].join(" "));
+
+  const redmiNote = value.match(/\bredmi\s+note\s+(\d{1,2})(?:\s*(pro|plus|s))?\b/i);
+  if (redmiNote) {
+    return slugify(["redmi", "note", redmiNote[1], redmiNote[2]].filter(Boolean).join(" "));
+  }
+
+  const redmi = value.match(/\bredmi\s+(\d{1,2}[a-z]?)(?:\s*(pro|plus|s))?\b/i);
+  if (redmi) {
+    return slugify(["redmi", redmi[1], redmi[2]].filter(Boolean).join(" "));
+  }
+
+  const playstation = value.match(/\b(?:sony\s*)?(?:playstation|ps)\s*5\s*(slim)?\s*(digital|disc|con\s*lector|standard)?\b/i);
+  if (playstation) {
+    return slugify(
+      ["playstation", "5", playstation[1], normalizeDiscVariant(playstation[2])]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  const jblTune = value.match(/\bjbl\s+tune\s*(\d{3,4})(bt|nc)?\b/i);
+  if (jblTune) {
+    return slugify(["jbl", "tune", jblTune[1], jblTune[2]].filter(Boolean).join(" "));
+  }
+
+  const smartBand = value.match(/\b(?:xiaomi\s*)?(?:smart\s*band|mi\s*band)\s*(\d{1,2})\b/i);
+  if (smartBand) return slugify(["xiaomi", "smart", "band", smartBand[1]].join(" "));
+
+  const notebook = value.match(/\b(ideapad|vivobook)\s*(?:slim\s*)?(\d)?\s*([a-z0-9]{4,8})?\b/i);
+  if (categorySlug === "notebooks" && notebook) {
+    return slugify(
+      [
+        notebook[1],
+        value.includes("slim") ? "slim" : null,
+        notebook[2],
+        notebook[3],
+        firstMatchingCode(modelCodes, /^\d{2}[a-z]{2}\d{2}[a-z0-9]{4}$/i),
+      ]
+        .filter(Boolean)
+        .join(" "),
+    );
+  }
+
+  return null;
+}
+
+function extractModelCodes(source: string) {
+  const codes = new Set<string>();
+  const patterns = [
+    /\b(sm-[a-z]\d{3}[a-z0-9]*)\b/gi,
+    /\b(a\d{4})\b/gi,
+    /\b([a-z]{2,5}\d{2,5}[a-z0-9]{0,4})\b/gi,
+    /\b(rtx\s*\d{4})\b/gi,
+    /\b(\d{2}[a-z]{2}\d{2}[a-z0-9]{4})\b/gi,
+  ];
+
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) {
+      const code = normalizeCode(match[1]);
+      if (isUsefulModelCode(code)) codes.add(code);
+    }
+  }
+
+  return Array.from(codes).sort();
+}
+
+function firstMatchingCode(codes: string[], pattern: RegExp) {
+  return codes.find((code) => pattern.test(code)) ?? null;
+}
+
+function normalizeCode(value: string) {
+  return value.replace(/\s+/g, "").toLowerCase();
+}
+
+function isUsefulModelCode(code: string) {
+  if (/^\d+$/.test(code)) return false;
+  if (/^(iphone|galaxy|redmi|poco|tune|wifi|esim|nano|ram|gb|tb)$/.test(code)) {
+    return false;
+  }
+  return /\d/.test(code) && code.length >= 4;
+}
+
+function normalizeDiscVariant(value: string | undefined) {
+  if (!value) return null;
+  return /lector|disc/i.test(value) ? "disc" : value.toLowerCase();
+}
+
+function normalizeCapacityText(value: string) {
+  return value
+    .replace(/\b(\d{1,2})\s*gb\s*[+/]\s*(\d{2,4}|1|2)\s*(gb|tb)\b/gi, "$1GB/$2$3")
+    .replace(/\b(\d{1,2})\s*[+/]\s*(\d{2,4})\b/g, "$1GB/$2GB")
+    .replace(/\b(\d{1,3})[.,](\d{3})\s*mah\b/gi, "$1$2mAh");
+}
+
+function addRam(values: Set<string>, value: string) {
+  const amount = Number(value);
+  if ([4, 6, 8, 12, 16, 24, 32].includes(amount)) {
+    values.add(`${amount}gb`);
+  }
 }
 
 function sortSpecValues(left: string, right: string) {
