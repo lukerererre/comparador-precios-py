@@ -12,7 +12,9 @@
     "ingest:store": "tsx scripts/ingest/index.ts --mode dry-run",
     "ingest:match-report": "tsx scripts/ingest/match-report.ts",
     "ingest:target-report": "tsx scripts/ingest/target-report.ts",
-    "ingest:enrich-report": "tsx scripts/ingest/enrich-report.ts"
+    "ingest:enrich-report": "tsx scripts/ingest/enrich-report.ts",
+    "ingest:target-enrich-report": "tsx scripts/ingest/target-enrich-report.ts",
+    "ingest:match-diagnose-report": "tsx scripts/ingest/match-diagnose-report.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.106.1",
