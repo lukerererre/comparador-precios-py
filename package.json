@@ -14,7 +14,8 @@
     "ingest:target-report": "tsx scripts/ingest/target-report.ts",
     "ingest:enrich-report": "tsx scripts/ingest/enrich-report.ts",
     "ingest:target-enrich-report": "tsx scripts/ingest/target-enrich-report.ts",
-    "ingest:match-diagnose-report": "tsx scripts/ingest/match-diagnose-report.ts"
+    "ingest:match-diagnose-report": "tsx scripts/ingest/match-diagnose-report.ts",
+    "ingest:manual-match-review": "tsx scripts/ingest/manual-match-review.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.106.1",
