@@ -44,6 +44,7 @@ type EnrichedAttributes = {
   versionVariant: string[];
   shortDescription: string | null;
   specifications: Record<string, string>;
+  normalizationNotes?: string[];
 };
 
 type SourceCandidate = {
@@ -98,6 +99,7 @@ type AttributeSummary = {
   sim: string[];
   versionVariant: string[];
   accessorySpecs: string[];
+  normalizationNotes: string[];
 };
 
 type DiagnosticPair = {
@@ -573,6 +575,7 @@ function summarizeAttributes(row: SourceRow): AttributeSummary {
     sim: row.match.sim,
     versionVariant: row.attributes.versionVariant,
     accessorySpecs: row.match.accessorySpecs,
+    normalizationNotes: row.attributes.normalizationNotes ?? [],
   };
 }
 
@@ -623,6 +626,15 @@ function sharedSignalsFor(left: SourceRow, right: SourceRow) {
   for (const value of intersection(left.match.sim, right.match.sim)) {
     signals.add(`sim:${value}`);
   }
+  if (isSimEquivalentOrNeedsConfirmation(left.match.sim, right.match.sim)) {
+    signals.add("sim_equivalent_normalized");
+  }
+  for (const note of intersection(
+    left.attributes.normalizationNotes ?? [],
+    right.attributes.normalizationNotes ?? [],
+  )) {
+    signals.add(note);
+  }
   for (const value of intersection(left.match.accessorySpecs, right.match.accessorySpecs)) {
     signals.add(`variant:${value}`);
   }
@@ -643,7 +655,7 @@ function blockingDifferencesFor(left: SourceRow, right: SourceRow) {
     left.match.connectivity,
     right.match.connectivity,
   );
-  pushDifference(differences, "sim", left.match.sim, right.match.sim);
+  pushSimDifference(differences, left.match.sim, right.match.sim);
   pushDifference(differences, "variant", left.match.accessorySpecs, right.match.accessorySpecs);
   pushModelCodeDifference(differences, left, right);
   return differences;
@@ -745,7 +757,7 @@ function scorePair(
     5,
     -6,
   );
-  scoreAttribute(left.match.sim, right.match.sim, "SIM", add, 5, -6);
+  scoreSim(left.match.sim, right.match.sim, add);
 
   if (
     left.attributes.sku &&
@@ -787,6 +799,23 @@ function scoreAttribute(
     return;
   }
   add(diffPenalty, `${label} distinto o incompleto`);
+}
+
+function scoreSim(
+  left: string[],
+  right: string[],
+  add: (points: number, reason: string) => void,
+) {
+  if (left.length === 0 && right.length === 0) return;
+  if (sameSet(left, right)) {
+    add(5, "SIM igual");
+    return;
+  }
+  if (isSimEquivalentOrNeedsConfirmation(left, right)) {
+    add(0, "SIM requiere confirmacion");
+    return;
+  }
+  add(-6, "SIM incompatible o incompleto");
 }
 
 function isSameFamilyDifferentModel(left: SourceRow, right: SourceRow) {
@@ -832,7 +861,6 @@ function isCapacityMissingDifference(value: string) {
   return (
     value.startsWith("storage_missing_") ||
     value.startsWith("ram_missing_") ||
-    value.startsWith("sim_missing_") ||
     value.startsWith("variant_missing_")
   );
 }
@@ -913,6 +941,42 @@ function pushModelCodeDifference(
   if (leftCodes.length === 0 && rightCodes.length === 0) return;
   if (intersection(leftCodes, rightCodes).length > 0) return;
   pushDifference(differences, "model_code", leftCodes, rightCodes);
+}
+
+function pushSimDifference(differences: string[], left: string[], right: string[]) {
+  const cleanLeft = cleanValues(left);
+  const cleanRight = cleanValues(right);
+  if (sameSet(cleanLeft, cleanRight)) return;
+  if (isSimEquivalentOrNeedsConfirmation(cleanLeft, cleanRight)) {
+    differences.push(
+      `sim_needs_confirmation: ${cleanLeft.join("+") || "none"} != ${cleanRight.join("+") || "none"}`,
+    );
+    return;
+  }
+  pushDifference(differences, "sim", cleanLeft, cleanRight);
+}
+
+function isSimEquivalentOrNeedsConfirmation(left: string[], right: string[]) {
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  if (left.length === 0 || right.length === 0) return true;
+  if (isSubset(leftSet, rightSet) || isSubset(rightSet, leftSet)) return true;
+  return (
+    hasNanoEsim(leftSet) &&
+    hasNanoEsim(rightSet) &&
+    (leftSet.has("dual-sim") || rightSet.has("dual-sim"))
+  );
+}
+
+function hasNanoEsim(values: Set<string>) {
+  return values.has("nano-sim") && values.has("esim");
+}
+
+function isSubset(left: Set<string>, right: Set<string>) {
+  for (const value of left) {
+    if (!right.has(value)) return false;
+  }
+  return true;
 }
 
 function differenceCode(label: string, left: string[], right: string[]) {
@@ -1187,6 +1251,7 @@ function serializeAttributes(attributes: AttributeSummary) {
     `sim=${attributes.sim.join("|")}`,
     `version=${attributes.versionVariant.join("|")}`,
     `spec=${attributes.accessorySpecs.join("|")}`,
+    `notes=${attributes.normalizationNotes.join("|")}`,
   ].join("; ");
 }
 

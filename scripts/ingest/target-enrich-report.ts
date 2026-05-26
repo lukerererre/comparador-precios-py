@@ -65,6 +65,7 @@ type EnrichedAttributes = {
   versionVariant: string[];
   shortDescription: string | null;
   specifications: Record<string, string>;
+  normalizationNotes: string[];
 };
 
 type EnrichedCandidate = {
@@ -358,8 +359,11 @@ async function enrichCandidate(candidate: TargetCandidate): Promise<EnrichedCand
     }
   }
 
+  const normalizedDetailName = normalizeProductName(
+    detail.name ?? candidate.productNormalizedName,
+  );
   const enrichedName =
-    normalizeProductName(detail.name ?? candidate.productNormalizedName).name ||
+    normalizedDetailName.name ||
     candidate.productNormalizedName;
   const brand =
     detail.brand ??
@@ -389,6 +393,7 @@ async function enrichCandidate(candidate: TargetCandidate): Promise<EnrichedCand
     specifications,
     shortDescription: detail.shortDescription,
     url: candidate.url,
+    nameWarnings: normalizedDetailName.warnings,
   });
   const matchSource = [
     enrichedName,
@@ -887,6 +892,7 @@ function extractAttributes({
   specifications,
   shortDescription,
   url,
+  nameWarnings,
 }: {
   text: string;
   name: string;
@@ -895,6 +901,7 @@ function extractAttributes({
   specifications: Record<string, string>;
   shortDescription: string | null;
   url: string | null;
+  nameWarnings: string[];
 }): EnrichedAttributes {
   const decodedUrl = safeDecodeURIComponent(url ?? "");
   const source = ` ${stripDiacritics(`${name} ${text} ${decodedUrl}`).toLowerCase()} `;
@@ -910,6 +917,14 @@ function extractAttributes({
       .filter(Boolean)
       .join(" "),
   ).toLowerCase()} `;
+  const sim = extractSim(source, specifications);
+  const normalizationNotes = uniqueSorted([
+    ...normalizationNotesForSource(source),
+    ...nameWarnings.filter((warning) => warning === "cleaned_store_prefix"),
+    ...(sim.includes("esim") && sim.includes("nano-sim")
+      ? ["sim_equivalent_normalized"]
+      : []),
+  ]);
   return {
     sku:
       specValue(specifications, ["sku", "codigo", "cod", "cod."]) ??
@@ -921,10 +936,11 @@ function extractAttributes({
     ram: extractRam(source, specifications, category),
     storage: extractStorage(source, specifications, category),
     connectivity: extractConnectivity(source, specifications, category),
-    sim: extractSim(source, specifications),
+    sim,
     versionVariant: extractVersionVariant(nameSource),
     shortDescription,
     specifications,
+    normalizationNotes,
   };
 }
 
@@ -969,9 +985,7 @@ function extractRam(
   const ramSource = normalizeCapacityText(`${source} ${stripDiacritics(
     specValue(specifications, ["memoria ram", "ram"]) ?? "",
   ).toLowerCase()}`);
-  for (const match of ramSource.matchAll(/\b(\d{1,2})\s*gb?\s*[+/]\s*(\d{2,4}|1|2)\s*(tb|gb)?\b/gi)) {
-    addRam(values, match[1]);
-  }
+  collectComboRam(values, ramSource, category);
   for (const match of ramSource.matchAll(/\b(64|128|256|512)\s*gb\s*(4|6|8|12|16|24|32)\s*gb[-_\s]*ram\b/gi)) {
     addRam(values, match[2]);
   }
@@ -1013,15 +1027,7 @@ function collectStorageValues(
   storageSource: string,
   category: CategorySlug,
 ) {
-  for (const match of storageSource.matchAll(/\b(\d{1,2})\s*gb?\s*[+/]\s*(\d{2,4}|1|2)\s*(tb|gb)?\b/gi)) {
-    const amount = Number(match[2]);
-    const unit = (match[3] ?? "gb").toLowerCase();
-    if (unit === "tb" || amount <= 2) {
-      values.add(`${amount}tb`);
-    } else if (amount >= 32) {
-      values.add(`${amount}gb`);
-    }
-  }
+  collectComboStorage(values, storageSource, category);
   for (const match of storageSource.matchAll(/\b(64|128|256|512)\s*gb\s*(4|6|8|12|16|24|32)\s*gb[-_\s]*ram\b/gi)) {
     values.add(`${Number(match[1])}gb`);
   }
@@ -1064,12 +1070,12 @@ function extractSim(source: string, specifications: Record<string, string>) {
     specValue(specifications, ["sim"]) ?? "",
   ).toLowerCase()}`;
   const values = new Set<string>();
-  if (/\bdual\s*sim\b|\bdual\b/i.test(value)) values.add("dual-sim");
-  if (/\bnano(?:\s*sim)?\b|\bchip\s*fisico\b|\bchip\s*fi?sico\b/i.test(value)) {
+  if (/\bdual\s*sim\b/i.test(value)) values.add("dual-sim");
+  if (/\bnano(?:\s*sim)?\b|\bnano\s*[+/.-]\s*e\s*sim\b|\bchip\s*fisico\b|\bchip\s*fi?sico\b/i.test(value)) {
     values.add("nano-sim");
   }
   if (/\bsingle\s*sim\b/i.test(value)) values.add("single-sim");
-  if (/\besim\b|\be-sim\b|\be\s*sim\b/i.test(value)) values.add("esim");
+  if (/\besim\b|\be-sim\b|\be\s*sim\b|\bnano\s*[+/.-]\s*e\s*sim\b/i.test(value)) values.add("esim");
   return Array.from(values).sort();
 }
 
@@ -1097,8 +1103,64 @@ function extractVersionVariant(source: string) {
 function normalizeCapacityText(value: string) {
   return value
     .replace(/\b(\d{1,2})\s*gb\s*[+/]\s*(\d{2,4}|1|2)\s*(gb|tb)\b/gi, "$1GB/$2$3")
-    .replace(/\b(\d{1,2})\s*[+/]\s*(\d{2,4})\b/g, "$1GB/$2GB")
+    .replace(
+      /\b(4|6|8|12|16|24|32)\s*[+/]\s*(64|128|256|512)\b(?!\s*(?:mp|hz|w|watts?|mm|cm|m|\"|pulg|pulgadas))/gi,
+      "$1GB/$2GB",
+    )
     .replace(/\b(\d{1,3})[.,](\d{3})\s*mah\b/gi, "$1$2mAh");
+}
+
+function normalizationNotesForSource(source: string) {
+  const notes: string[] = [];
+  if (/\b\d(?:[.,]\d)\s*(?:"|pulg|pulgadas|inch|inches)?\b/i.test(source)) {
+    notes.push("ignored_screen_size_as_ram");
+  }
+  if (/\b\d{1,3}\s*mp\b/i.test(source)) {
+    notes.push("ignored_camera_mp_as_storage");
+  }
+  if (/\b\d{1,4}\s*(?:hz|w|watts?|mm|cm)\b/i.test(source)) {
+    notes.push("ignored_measurement_as_storage");
+  }
+  return notes;
+}
+
+function collectComboRam(
+  values: Set<string>,
+  source: string,
+  category: CategorySlug,
+) {
+  if (!supportsRamStorageCombo(category)) return;
+  for (const match of source.matchAll(comboCapacityPattern)) {
+    addRam(values, match[1]);
+  }
+}
+
+function collectComboStorage(
+  values: Set<string>,
+  source: string,
+  category: CategorySlug,
+) {
+  if (!supportsRamStorageCombo(category)) return;
+  for (const match of source.matchAll(comboCapacityPattern)) {
+    const amount = Number(match[2]);
+    const unit = (match[3] ?? "gb").toLowerCase();
+    if (unit === "tb" || amount <= 2) {
+      values.add(`${amount}tb`);
+    } else if (amount >= 32) {
+      values.add(`${amount}gb`);
+    }
+  }
+}
+
+const comboCapacityPattern =
+  /\b(4|6|8|12|16|24|32)\s*(?:gb)?\s*[+/]\s*(64|128|256|512|1|2)\s*(tb|gb)?\b(?!\s*(?:mp|hz|w|watts?|mm|cm|m|\"|pulg|pulgadas))/gi;
+
+function supportsRamStorageCombo(category: CategorySlug) {
+  return (
+    category === "celulares" ||
+    category === "notebooks" ||
+    category === "tablets"
+  );
 }
 
 function addRam(values: Set<string>, value: string) {
@@ -1286,6 +1348,7 @@ function targetEnrichReportCsv(report: TargetEnrichReport) {
       "connectivity",
       "sim",
       "version_variant",
+      "normalization_notes",
       "classification",
       "reason",
       "same_store_duplicate",
@@ -1318,6 +1381,7 @@ function targetEnrichReportCsv(report: TargetEnrichReport) {
       row.attributes.connectivity.join("|"),
       row.attributes.sim.join("|"),
       row.attributes.versionVariant.join("|"),
+      row.attributes.normalizationNotes.join("|"),
       row.classification,
       row.reason,
       String(row.sameStoreDuplicate),
@@ -1698,6 +1762,10 @@ function uniqueBy<T>(items: T[], getKey: (item: T) => string) {
     map.set(key, item);
   }
   return Array.from(map.values());
+}
+
+function uniqueSorted(values: string[]) {
+  return Array.from(new Set(values)).sort();
 }
 
 function intersection(left: string[], right: string[]) {

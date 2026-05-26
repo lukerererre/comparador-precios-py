@@ -236,6 +236,12 @@ export function normalizeProductName(value: string) {
     name = withoutStoreNoise;
   }
 
+  const withoutStorePrefix = removeStorePrefix(name);
+  if (withoutStorePrefix !== name) {
+    warnings.push("cleaned_store_prefix");
+    name = withoutStorePrefix;
+  }
+
   const withoutPhonePrefix = removePhonePrefix(name);
   if (withoutPhonePrefix !== name) {
     warnings.push("removed_generic_phone_prefix");
@@ -561,6 +567,15 @@ function removePhonePrefix(value: string) {
   );
 }
 
+function removeStorePrefix(value: string) {
+  return cleanWhitespace(
+    value.replace(
+      /^(?:comprar\s+online|compra\s+online|compr(?:a|ar|e|\u00e1))\s+/i,
+      "",
+    ),
+  );
+}
+
 function removeStoreNoise(value: string) {
   return cleanWhitespace(
     value
@@ -721,15 +736,7 @@ function extractStorage(source: string, categorySlug: CategorySlug) {
   const values = new Set<string>();
   const normalized = normalizeCapacityText(source);
 
-  for (const match of normalized.matchAll(/\b(\d{1,2})\s*gb?\s*[+/]\s*(\d{2,4}|1|2)\s*(tb|gb)?\b/gi)) {
-    const amount = Number(match[2]);
-    const unit = (match[3] ?? "gb").toLowerCase();
-    if (unit === "tb" || amount <= 2) {
-      values.add(`${amount}tb`);
-    } else if (amount >= 32) {
-      values.add(`${amount}gb`);
-    }
-  }
+  collectComboStorage(values, normalized, categorySlug);
 
   for (const match of normalized.matchAll(/\b(64|128|256|512)\s*gb\s*(4|6|8|12|16|24|32)\s*gb[-_\s]*ram\b/gi)) {
     values.add(`${Number(match[1])}gb`);
@@ -768,9 +775,7 @@ function extractRam(source: string, categorySlug: CategorySlug) {
   const values = new Set<string>();
   const normalized = normalizeCapacityText(source);
 
-  for (const match of normalized.matchAll(/\b(\d{1,2})\s*gb?\s*[+/]\s*(\d{2,4}|1|2)\s*(tb|gb)?\b/gi)) {
-    addRam(values, match[1]);
-  }
+  collectComboRam(values, normalized, categorySlug);
 
   for (const match of normalized.matchAll(/\b(64|128|256|512)\s*gb\s*(4|6|8|12|16|24|32)\s*gb[-_\s]*ram\b/gi)) {
     addRam(values, match[2]);
@@ -800,12 +805,14 @@ function extractConnectivity(source: string, categorySlug: CategorySlug) {
 
 function extractSim(source: string) {
   const values = new Set<string>();
-  if (/\bdual\s*sim\b|\bdual\b/i.test(source)) values.add("dual-sim");
+  if (/\bdual\s*sim\b/i.test(source)) values.add("dual-sim");
   if (/\bsingle\s*sim\b/i.test(source)) values.add("single-sim");
-  if (/\bnano(?:\s*sim)?\b|\bchip\s*fisico\b|\bchip\s*fi?sico\b/i.test(source)) {
+  if (/\bnano(?:\s*sim)?\b|\bnano\s*[+/.-]\s*e\s*sim\b|\bchip\s*fisico\b|\bchip\s*fi?sico\b/i.test(source)) {
     values.add("nano-sim");
   }
-  if (/\besim\b|\be-sim\b|\be\s*sim\b/i.test(source)) values.add("esim");
+  if (/\besim\b|\be-sim\b|\be\s*sim\b|\bnano\s*[+/.-]\s*e\s*sim\b/i.test(source)) {
+    values.add("esim");
+  }
   return Array.from(values).sort();
 }
 
@@ -1073,8 +1080,50 @@ function normalizeDiscVariant(value: string | undefined) {
 function normalizeCapacityText(value: string) {
   return value
     .replace(/\b(\d{1,2})\s*gb\s*[+/]\s*(\d{2,4}|1|2)\s*(gb|tb)\b/gi, "$1GB/$2$3")
-    .replace(/\b(\d{1,2})\s*[+/]\s*(\d{2,4})\b/g, "$1GB/$2GB")
+    .replace(
+      /\b(4|6|8|12|16|24|32)\s*[+/]\s*(64|128|256|512)\b(?!\s*(?:mp|hz|w|watts?|mm|cm|m|\"|pulg|pulgadas))/gi,
+      "$1GB/$2GB",
+    )
     .replace(/\b(\d{1,3})[.,](\d{3})\s*mah\b/gi, "$1$2mAh");
+}
+
+function collectComboRam(
+  values: Set<string>,
+  source: string,
+  categorySlug: CategorySlug,
+) {
+  if (!supportsRamStorageCombo(categorySlug)) return;
+  for (const match of source.matchAll(comboCapacityPattern)) {
+    addRam(values, match[1]);
+  }
+}
+
+function collectComboStorage(
+  values: Set<string>,
+  source: string,
+  categorySlug: CategorySlug,
+) {
+  if (!supportsRamStorageCombo(categorySlug)) return;
+  for (const match of source.matchAll(comboCapacityPattern)) {
+    const amount = Number(match[2]);
+    const unit = (match[3] ?? "gb").toLowerCase();
+    if (unit === "tb" || amount <= 2) {
+      values.add(`${amount}tb`);
+    } else if (amount >= 32) {
+      values.add(`${amount}gb`);
+    }
+  }
+}
+
+const comboCapacityPattern =
+  /\b(4|6|8|12|16|24|32)\s*(?:gb)?\s*[+/]\s*(64|128|256|512|1|2)\s*(tb|gb)?\b(?!\s*(?:mp|hz|w|watts?|mm|cm|m|\"|pulg|pulgadas))/gi;
+
+function supportsRamStorageCombo(categorySlug: CategorySlug) {
+  return (
+    categorySlug === "celulares" ||
+    categorySlug === "notebooks" ||
+    categorySlug === "tablets"
+  );
 }
 
 function addRam(values: Set<string>, value: string) {

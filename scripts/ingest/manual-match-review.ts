@@ -37,6 +37,7 @@ type AttributeSummary = {
   sim: string[];
   versionVariant: string[];
   accessorySpecs: string[];
+  normalizationNotes: string[];
 };
 
 type DiagnosticPair = {
@@ -470,6 +471,7 @@ function serializeAttributes(attributes: AttributeSummary) {
     `sim=${attributes.sim.join("|")}`,
     `version=${attributes.versionVariant.join("|")}`,
     `spec=${attributes.accessorySpecs.join("|")}`,
+    `notes=${attributes.normalizationNotes.join("|")}`,
   ].join("; ");
 }
 
