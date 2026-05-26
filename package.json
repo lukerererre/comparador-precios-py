@@ -10,7 +10,8 @@
     "ingest:dry-run": "tsx scripts/ingest/index.ts --mode dry-run",
     "ingest:import": "tsx scripts/ingest/index.ts --mode import",
     "ingest:store": "tsx scripts/ingest/index.ts --mode dry-run",
-    "ingest:match-report": "tsx scripts/ingest/match-report.ts"
+    "ingest:match-report": "tsx scripts/ingest/match-report.ts",
+    "ingest:target-report": "tsx scripts/ingest/target-report.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.106.1",
