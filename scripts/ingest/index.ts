@@ -1,4 +1,5 @@
 import { cellshopAdapter } from "./adapters/cellshop";
+import { megaElectronicosAdapter } from "./adapters/megaelectronicos";
 import { nisseiAdapter } from "./adapters/nissei";
 import { tupiAdapter } from "./adapters/tupi";
 import { buildProductMatchReport } from "./matching";
@@ -20,6 +21,7 @@ const adapters: Record<StoreSlug, IngestAdapter> = {
   nissei: nisseiAdapter,
   cellshop: cellshopAdapter,
   tupi: tupiAdapter,
+  megaelectronicos: megaElectronicosAdapter,
 };
 
 async function main() {
@@ -174,7 +176,14 @@ function parseMode(value: string | boolean | undefined): IngestMode {
 }
 
 function parseStore(value: string | boolean | undefined): StoreSlug | undefined {
-  if (value === "nissei" || value === "cellshop" || value === "tupi") return value;
+  if (
+    value === "nissei" ||
+    value === "cellshop" ||
+    value === "tupi" ||
+    value === "megaelectronicos"
+  ) {
+    return value;
+  }
   if (typeof value === "string") {
     throw new Error(`Tienda no soportada: ${value}`);
   }

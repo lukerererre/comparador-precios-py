@@ -1,4 +1,4 @@
-export type StoreSlug = "nissei" | "cellshop" | "tupi";
+export type StoreSlug = "nissei" | "cellshop" | "tupi" | "megaelectronicos";
 
 export type IngestMode = "dry-run" | "import";
 

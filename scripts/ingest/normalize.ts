@@ -586,7 +586,7 @@ function formatDisplayName(value: string) {
   return lowercaseConnectors(formatted);
 }
 
-function formatToken(token: string) {
+function formatToken(token: string): string {
   if (!token) return token;
   const match = token.match(/^([("'\[]*)(.*?)([)"'\].,]*)$/);
   const prefix = match?.[1] ?? "";
@@ -594,6 +594,9 @@ function formatToken(token: string) {
   const suffix = match?.[3] ?? "";
 
   if (!core) return token;
+  if (core.includes("-")) {
+    return `${prefix}${core.split("-").map((part) => formatToken(part)).join("-")}${suffix}`;
+  }
   if (/^\d/.test(core)) return `${prefix}${core.toUpperCase()}${suffix}`;
   if (/[0-9]/.test(core) && /[A-Za-z]/.test(core)) {
     return `${prefix}${core.toUpperCase()}${suffix}`;
