@@ -29,6 +29,8 @@ type TargetStoreSlug = Extract<
 
 type MatchClassification =
   | "exact_match"
+  | "cross_store_exact_match"
+  | "exact_match_same_store_duplicate"
   | "variant_color"
   | "variant_capacity"
   | "different_model"
@@ -82,9 +84,33 @@ type TargetReportRow = {
   url: string | null;
   classification: MatchClassification;
   reason: string;
+  matchKey: string;
+  sameStoreDuplicate: boolean;
+  usefulCrossStoreExact: boolean;
   sharedSignals: string[];
   differences: string[];
   sourceUrl: string;
+};
+
+type TargetSummary = {
+  target: string;
+  queriesRun: string[];
+  storesWithResults: TargetStoreSlug[];
+  uniqueResults: number;
+  duplicateSameStoreCount: number;
+  crossStoreExactMatchCount: number;
+  variantCount: number;
+  falsePositiveCount: number;
+  bestCandidateByStore: Array<{
+    store: TargetStoreSlug;
+    product: string;
+    query: string;
+    price: number | null;
+    currency: Currency;
+    url: string | null;
+    classification: MatchClassification;
+    reason: string;
+  }>;
 };
 
 type TargetReport = {
@@ -100,8 +126,12 @@ type TargetReport = {
     targetsEvaluated: number;
     queriesConfigured: number;
     searchesRun: number;
-    productsFound: number;
-    exactMatches: number;
+    rawResults: number;
+    uniqueStoreResults: number;
+    duplicateSameStoreResults: number;
+    exactMatchSameStoreDuplicates: number;
+    crossStoreExactMatches: number;
+    crossStoreExactMatchRows: number;
     variantsFound: number;
     variantColor: number;
     variantCapacity: number;
@@ -116,11 +146,16 @@ type TargetReport = {
     store: TargetStoreSlug;
     searchesRun: number;
     productsFound: number;
+    uniqueResults: number;
+    duplicateSameStoreResults: number;
+    crossStoreExactMatches: number;
+    exactMatchSameStoreDuplicates: number;
     exactMatches: number;
     variantsFound: number;
     errors: string[];
     warnings: string[];
   }>;
+  targetSummaries: TargetSummary[];
   results: TargetReportRow[];
 };
 
@@ -447,6 +482,9 @@ async function main() {
             url: item.offer.offerUrl,
             classification: classification.classification,
             reason: classification.reason,
+            matchKey: found.match.exactKey,
+            sameStoreDuplicate: false,
+            usefulCrossStoreExact: false,
             sharedSignals: classification.sharedSignals,
             differences: classification.differences,
             sourceUrl: search.sourceUrl,
@@ -491,16 +529,11 @@ function buildTargetReport({
     }
   >;
 }): TargetReport {
-  const counts = countClassifications(rows);
-  const exactStoresByTarget = new Map<string, Set<TargetStoreSlug>>();
-  for (const row of rows) {
-    if (row.classification !== "exact_match") continue;
-    const storesForTarget = exactStoresByTarget.get(row.target) ?? new Set<TargetStoreSlug>();
-    storesForTarget.add(row.store);
-    exactStoresByTarget.set(row.target, storesForTarget);
-  }
+  const analysis = finalizeTargetRows(rows);
+  const counts = countClassifications(analysis.rows);
   const storeTotals = stores.map((store) => {
-    const storeRows = rows.filter((row) => row.store === store);
+    const storeRows = analysis.rows.filter((row) => row.store === store);
+    const storeUniqueRows = analysis.uniqueRows.filter((row) => row.store === store);
     const storeCounts = countClassifications(storeRows);
     const storeDiagnostics = diagnostics.get(store) ?? {
       searchesRun: 0,
@@ -513,7 +546,17 @@ function buildTargetReport({
       store,
       searchesRun: storeDiagnostics.searchesRun,
       productsFound: storeDiagnostics.productsFound,
-      exactMatches: storeCounts.exact_match,
+      uniqueResults: storeUniqueRows.length,
+      duplicateSameStoreResults: storeRows.filter((row) => row.sameStoreDuplicate)
+        .length,
+      crossStoreExactMatches: storeUniqueRows.filter(
+        (row) => row.classification === "cross_store_exact_match",
+      ).length,
+      exactMatchSameStoreDuplicates:
+        storeCounts.exact_match_same_store_duplicate,
+      exactMatches:
+        storeCounts.cross_store_exact_match +
+        storeCounts.exact_match_same_store_duplicate,
       variantsFound: storeCounts.variant_color + storeCounts.variant_capacity,
       errors: storeDiagnostics.errors,
       warnings: storeDiagnostics.warnings,
@@ -536,16 +579,20 @@ function buildTargetReport({
         0,
       ),
       searchesRun: storeTotals.reduce((total, store) => total + store.searchesRun, 0),
-      productsFound: rows.length,
-      exactMatches: counts.exact_match,
+      rawResults: analysis.rows.length,
+      uniqueStoreResults: analysis.uniqueRows.length,
+      duplicateSameStoreResults: analysis.sameStoreDuplicateCount,
+      exactMatchSameStoreDuplicates:
+        counts.exact_match_same_store_duplicate,
+      crossStoreExactMatches: analysis.crossStoreExactMatchCount,
+      crossStoreExactMatchRows: counts.cross_store_exact_match,
       variantsFound: counts.variant_color + counts.variant_capacity,
       variantColor: counts.variant_color,
       variantCapacity: counts.variant_capacity,
       differentModel: counts.different_model,
       falsePositive: counts.false_positive,
-      targetsWithExactMatchesFromMultipleStores: Array.from(
-        exactStoresByTarget.values(),
-      ).filter((storesForTarget) => storesForTarget.size > 1).length,
+      targetsWithExactMatchesFromMultipleStores:
+        analysis.targetsWithCrossStoreExactMatches,
       storesWithResults: storeTotals
         .filter((store) => store.productsFound > 0)
         .map((store) => store.store),
@@ -556,8 +603,137 @@ function buildTargetReport({
       ),
     },
     storeTotals,
-    results: rows.sort((left, right) => rowScore(right) - rowScore(left)),
+    targetSummaries: buildTargetSummaries({
+      targetProducts,
+      rows: analysis.rows,
+      uniqueRows: analysis.uniqueRows,
+    }),
+    results: analysis.rows.sort((left, right) => rowScore(right) - rowScore(left)),
   };
+}
+
+function finalizeTargetRows(rows: TargetReportRow[]) {
+  const finalizedRows = rows.map((row) => ({ ...row }));
+  const rowsByResult = groupBy(finalizedRows, resultDedupeKey);
+  const uniqueRows: TargetReportRow[] = [];
+
+  for (const group of rowsByResult.values()) {
+    uniqueRows.push(group[0]);
+
+    for (const duplicate of group.slice(1)) {
+      duplicate.sameStoreDuplicate = true;
+    }
+  }
+
+  const exactRowsByMatchKey = groupBy(
+    uniqueRows.filter((row) => row.classification === "exact_match"),
+    (row) => `${row.target}|${row.matchKey}`,
+  );
+  const crossStoreExactKeys = new Set<string>();
+  const targetsWithCrossStoreExactMatches = new Set<string>();
+
+  for (const [matchKey, group] of exactRowsByMatchKey.entries()) {
+    const stores = new Set(group.map((row) => row.store));
+    if (stores.size < 2) continue;
+
+    crossStoreExactKeys.add(matchKey);
+    targetsWithCrossStoreExactMatches.add(group[0].target);
+  }
+
+  for (const row of finalizedRows) {
+    if (row.classification !== "exact_match") continue;
+
+    const exactGroupKey = `${row.target}|${row.matchKey}`;
+    const isCrossStoreExact =
+      crossStoreExactKeys.has(exactGroupKey) && !row.sameStoreDuplicate;
+
+    if (isCrossStoreExact) {
+      row.classification = "cross_store_exact_match";
+      row.usefulCrossStoreExact = true;
+      row.reason =
+        "Producto exacto encontrado en dos o mas tiendas distintas. Cuenta como comparacion util.";
+      continue;
+    }
+
+    row.classification = "exact_match_same_store_duplicate";
+    row.usefulCrossStoreExact = false;
+    row.reason = row.sameStoreDuplicate
+      ? "Producto exacto repetido dentro de la misma tienda por otra query. No cuenta como comparacion util."
+      : "Producto exacto encontrado solo en una tienda. No cuenta como exact_match entre tiendas.";
+  }
+
+  return {
+    rows: finalizedRows,
+    uniqueRows,
+    sameStoreDuplicateCount: finalizedRows.filter((row) => row.sameStoreDuplicate)
+      .length,
+    crossStoreExactMatchCount: crossStoreExactKeys.size,
+    targetsWithCrossStoreExactMatches: targetsWithCrossStoreExactMatches.size,
+  };
+}
+
+function buildTargetSummaries({
+  targetProducts,
+  rows,
+  uniqueRows,
+}: {
+  targetProducts: TargetProduct[];
+  rows: TargetReportRow[];
+  uniqueRows: TargetReportRow[];
+}): TargetSummary[] {
+  return targetProducts.map((target) => {
+    const targetRows = rows.filter((row) => row.target === target.targetName);
+    const targetUniqueRows = uniqueRows.filter(
+      (row) => row.target === target.targetName,
+    );
+    const crossStoreExactGroups = new Set(
+      targetUniqueRows
+        .filter((row) => row.classification === "cross_store_exact_match")
+        .map((row) => row.matchKey),
+    );
+    const storesWithResults = Array.from(
+      new Set(targetUniqueRows.map((row) => row.store)),
+    );
+
+    return {
+      target: target.targetName,
+      queriesRun: target.queries,
+      storesWithResults,
+      uniqueResults: targetUniqueRows.length,
+      duplicateSameStoreCount: targetRows.filter((row) => row.sameStoreDuplicate)
+        .length,
+      crossStoreExactMatchCount: crossStoreExactGroups.size,
+      variantCount: targetUniqueRows.filter(
+        (row) =>
+          row.classification === "variant_color" ||
+          row.classification === "variant_capacity",
+      ).length,
+      falsePositiveCount: targetUniqueRows.filter(
+        (row) => row.classification === "false_positive",
+      ).length,
+      bestCandidateByStore: storesWithResults
+        .map((store) => bestCandidateForStore(targetUniqueRows, store))
+        .filter((row): row is TargetReportRow => row !== null)
+        .map((row) => ({
+          store: row.store,
+          product: row.productNormalizedName,
+          query: row.query,
+          price: row.price,
+          currency: row.currency,
+          url: row.url,
+          classification: row.classification,
+          reason: row.reason,
+        })),
+    };
+  });
+}
+
+function bestCandidateForStore(rows: TargetReportRow[], store: TargetStoreSlug) {
+  return (
+    rows
+      .filter((row) => row.store === store)
+      .sort((left, right) => rowScore(right) - rowScore(left))[0] ?? null
+  );
 }
 
 async function searchStore(
@@ -1137,6 +1313,8 @@ function isStrongModelToken(token: string) {
 function countClassifications(rows: TargetReportRow[]) {
   const counts: Record<MatchClassification, number> = {
     exact_match: 0,
+    cross_store_exact_match: 0,
+    exact_match_same_store_duplicate: 0,
     variant_color: 0,
     variant_capacity: 0,
     different_model: 0,
@@ -1149,7 +1327,9 @@ function countClassifications(rows: TargetReportRow[]) {
 
 function rowScore(row: TargetReportRow) {
   const scores: Record<MatchClassification, number> = {
+    cross_store_exact_match: 600,
     exact_match: 500,
+    exact_match_same_store_duplicate: 450,
     variant_color: 400,
     variant_capacity: 350,
     different_model: 250,
@@ -1168,6 +1348,7 @@ async function writeTargetReport(report: TargetReport) {
       `${JSON.stringify(report, null, 2)}\n`,
     ),
     writeFile(path.join(dir, "target-report.csv"), targetReportCsv(report)),
+    writeFile(path.join(dir, "target-summary.csv"), targetSummaryCsv(report)),
   ]);
 }
 
@@ -1184,6 +1365,8 @@ function targetReportCsv(report: TargetReport) {
       "currency",
       "url",
       "classification",
+      "same_store_duplicate",
+      "useful_cross_store_exact",
       "reason",
       "shared_signals",
       "differences",
@@ -1200,10 +1383,44 @@ function targetReportCsv(report: TargetReport) {
       row.currency,
       row.url ?? "",
       row.classification,
+      String(row.sameStoreDuplicate),
+      String(row.usefulCrossStoreExact),
       row.reason,
       row.sharedSignals.join("|"),
       row.differences.join("|"),
       row.sourceUrl,
+    ]),
+  );
+}
+
+function targetSummaryCsv(report: TargetReport) {
+  return toCsv(
+    [
+      "target",
+      "queries_run",
+      "stores_with_results",
+      "unique_results",
+      "duplicate_same_store_count",
+      "cross_store_exact_match_count",
+      "variant_count",
+      "false_positive_count",
+      "best_candidate_by_store",
+    ],
+    report.targetSummaries.map((summary) => [
+      summary.target,
+      summary.queriesRun.join("|"),
+      summary.storesWithResults.join("|"),
+      String(summary.uniqueResults),
+      String(summary.duplicateSameStoreCount),
+      String(summary.crossStoreExactMatchCount),
+      String(summary.variantCount),
+      String(summary.falsePositiveCount),
+      summary.bestCandidateByStore
+        .map(
+          (candidate) =>
+            `${candidate.store}: ${candidate.product} (${candidate.classification}) ${candidate.price ?? ""} ${candidate.currency} ${candidate.url ?? ""}`,
+        )
+        .join(" | "),
     ]),
   );
 }
@@ -1215,8 +1432,20 @@ function printTargetReport(report: TargetReport) {
   console.log(`- productos objetivo evaluados: ${report.totals.targetsEvaluated}`);
   console.log(`- queries configuradas: ${report.totals.queriesConfigured}`);
   console.log(`- busquedas ejecutadas: ${report.totals.searchesRun}`);
-  console.log(`- productos encontrados: ${report.totals.productsFound}`);
-  console.log(`- exact_match encontrados: ${report.totals.exactMatches}`);
+  console.log(`- resultados crudos: ${report.totals.rawResults}`);
+  console.log(`- resultados unicos por tienda: ${report.totals.uniqueStoreResults}`);
+  console.log(
+    `- duplicados dentro de la misma tienda: ${report.totals.duplicateSameStoreResults}`,
+  );
+  console.log(
+    `- exact_match_same_store_duplicate: ${report.totals.exactMatchSameStoreDuplicates}`,
+  );
+  console.log(
+    `- cross_store_exact_match reales: ${report.totals.crossStoreExactMatches}`,
+  );
+  console.log(
+    `- filas cross_store_exact_match: ${report.totals.crossStoreExactMatchRows}`,
+  );
   console.log(`- variantes encontradas: ${report.totals.variantsFound}`);
   console.log(`- variant_color: ${report.totals.variantColor}`);
   console.log(`- variant_capacity: ${report.totals.variantCapacity}`);
@@ -1232,6 +1461,7 @@ function printTargetReport(report: TargetReport) {
   console.log(`- advertencias: ${report.totals.warnings}`);
   console.log("- JSON: data/import/target-report.json");
   console.log("- CSV: data/import/target-report.csv");
+  console.log("- resumen CSV: data/import/target-summary.csv");
 
   const examples = report.results
     .filter((row) => row.classification !== "false_positive")
@@ -1316,6 +1546,37 @@ function uniqueBy<T>(items: T[], getKey: (item: T) => string) {
   }
 
   return Array.from(map.values());
+}
+
+function groupBy<T>(items: T[], getKey: (item: T) => string) {
+  const map = new Map<string, T[]>();
+
+  for (const item of items) {
+    const key = getKey(item);
+    const group = map.get(key) ?? [];
+    group.push(item);
+    map.set(key, group);
+  }
+
+  return map;
+}
+
+function resultDedupeKey(row: TargetReportRow) {
+  return [
+    row.target,
+    row.store,
+    row.url ? normalizeResultUrl(row.url) : row.productNormalizedName,
+  ].join("|");
+}
+
+function normalizeResultUrl(value: string) {
+  try {
+    const url = new URL(value);
+    url.hash = "";
+    return url.toString().replace(/\/+$/g, "").toLowerCase();
+  } catch {
+    return value.trim().toLowerCase();
+  }
 }
 
 function uniqueStrings(values: string[]) {
