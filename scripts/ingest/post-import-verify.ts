@@ -79,6 +79,11 @@ type LocalOffer = {
   issues: string;
 };
 
+type DeletedDuplicateOffer = {
+  offer_url: string;
+  action: string;
+};
+
 type ProductVerificationRow = {
   scope: "last_batch" | "supabase_only";
   preview_product_key: string;
@@ -125,6 +130,9 @@ type StoreSummaryRow = {
   last_batch_offers: number;
   last_batch_offers_found: number;
   last_batch_offers_missing: number;
+  last_batch_offers_missing_raw: number;
+  last_batch_offers_missing_ignored_deleted_duplicates: number;
+  last_batch_offers_missing_real: number;
   supabase_offers_not_in_last_batch: number;
 };
 
@@ -154,6 +162,7 @@ type VerificationReport = {
   inputs: {
     localProducts: string;
     localOffers: string;
+    deletedDuplicateOffers: string;
   };
   totals: {
     supabaseProducts: number;
@@ -167,6 +176,9 @@ type VerificationReport = {
     localOffersReady: number;
     localOffersFound: number;
     localOffersMissing: number;
+    localOffersMissingRaw: number;
+    localOffersMissingIgnoredDeletedDuplicates: number;
+    localOffersMissingReal: number;
     supabaseOffersNotInLastBatch: number;
     productsWithoutOffers: number;
     orphanOffers: number;
@@ -183,6 +195,10 @@ type VerificationReport = {
 const REPORT_DIR = path.join(process.cwd(), "data", "import");
 const LOCAL_PRODUCTS_PATH = path.join(REPORT_DIR, "safe-import-apply-products.csv");
 const LOCAL_OFFERS_PATH = path.join(REPORT_DIR, "safe-import-apply-offers.csv");
+const DELETED_DUPLICATE_OFFERS_PATH = path.join(
+  REPORT_DIR,
+  "final-duplicates-cleanup-apply-deleted-offers.csv",
+);
 const REPORT_JSON_PATH = path.join(REPORT_DIR, "post-import-verify-report.json");
 const SUMMARY_CSV_PATH = path.join(REPORT_DIR, "post-import-verify-summary.csv");
 const PRODUCTS_CSV_PATH = path.join(REPORT_DIR, "post-import-verify-products.csv");
@@ -199,7 +215,13 @@ async function main() {
     readLocalOffers(),
     readSupabaseSnapshot(supabase),
   ]);
-  const report = buildReport({ localProducts, localOffers, db });
+  const deletedDuplicateOffers = await readDeletedDuplicateOffers();
+  const report = buildReport({
+    localProducts,
+    localOffers,
+    deletedDuplicateOffers,
+    db,
+  });
   await writeReport(report);
   printReport(report);
 }
@@ -289,13 +311,36 @@ async function readLocalOffers() {
   }));
 }
 
+async function readDeletedDuplicateOffers() {
+  let raw: string;
+  try {
+    raw = await readFile(DELETED_DUPLICATE_OFFERS_PATH, "utf8");
+  } catch (error) {
+    if (isMissingFileError(error)) return [];
+    throw error;
+  }
+
+  const [headers, ...rows] = parseCsv(raw);
+  const index = indexHeaders(headers);
+  assertHeaders(index, ["offer_url", "action"], DELETED_DUPLICATE_OFFERS_PATH);
+
+  return rows
+    .map((row): DeletedDuplicateOffer => ({
+      offer_url: cell(row, index, "offer_url"),
+      action: cell(row, index, "action"),
+    }))
+    .filter((offer) => offer.action === "deleted" && offer.offer_url);
+}
+
 function buildReport({
   localProducts,
   localOffers,
+  deletedDuplicateOffers,
   db,
 }: {
   localProducts: LocalProduct[];
   localOffers: LocalOffer[];
+  deletedDuplicateOffers: DeletedDuplicateOffer[];
   db: Awaited<ReturnType<typeof readSupabaseSnapshot>>;
 }): VerificationReport {
   const brandById = new Map(db.brands.map((brand) => [brand.id, brand]));
@@ -321,6 +366,9 @@ function buildReport({
       offerCompositeKey(offer.product_slug, offer.store_slug, offer.offer_url),
     ),
   );
+  const deletedDuplicateOfferUrlSet = new Set(
+    deletedDuplicateOffers.map((offer) => normalizeUrl(offer.offer_url)),
+  );
   const offerCountByProductId = countValues(db.offers.map((offer) => offer.product_id));
   const issues: IssueRow[] = [];
   const productRows = buildProductRows({
@@ -340,6 +388,7 @@ function buildReport({
     productById,
     storeById,
     localOfferKeySet,
+    deletedDuplicateOfferUrlSet,
     issues,
   });
   addIntegrityIssues({ db, productById, storeById, issues });
@@ -362,6 +411,16 @@ function buildReport({
   const localOffersFound = offerRows.filter(
     (row) => row.scope === "last_batch" && row.exists_in_supabase === "true",
   ).length;
+  const localOffersMissingRaw = offerRows.filter(
+    (row) => row.scope === "last_batch" && row.exists_in_supabase === "false",
+  ).length;
+  const localOffersMissingIgnoredDeletedDuplicates = offerRows.filter(
+    (row) =>
+      row.scope === "last_batch" &&
+      row.verification_status === "expected_deleted_duplicate",
+  ).length;
+  const localOffersMissingReal =
+    localOffersMissingRaw - localOffersMissingIgnoredDeletedDuplicates;
   const summary = getSupabaseEnvironmentSummary();
 
   return {
@@ -374,6 +433,10 @@ function buildReport({
     inputs: {
       localProducts: path.relative(process.cwd(), LOCAL_PRODUCTS_PATH),
       localOffers: path.relative(process.cwd(), LOCAL_OFFERS_PATH),
+      deletedDuplicateOffers: path.relative(
+        process.cwd(),
+        DELETED_DUPLICATE_OFFERS_PATH,
+      ),
     },
     totals: {
       supabaseProducts: db.products.length,
@@ -388,7 +451,10 @@ function buildReport({
       localOffersRead: localOffers.length,
       localOffersReady: localReadyOffers.length,
       localOffersFound,
-      localOffersMissing: localReadyOffers.length - localOffersFound,
+      localOffersMissing: localOffersMissingReal,
+      localOffersMissingRaw,
+      localOffersMissingIgnoredDeletedDuplicates,
+      localOffersMissingReal,
       supabaseOffersNotInLastBatch: db.offers.filter((offer) => {
         const product = productById.get(offer.product_id);
         const store = storeById.get(offer.store_id);
@@ -500,6 +566,7 @@ function buildOfferRows({
   productById,
   storeById,
   localOfferKeySet,
+  deletedDuplicateOfferUrlSet,
   issues,
 }: {
   localOffers: LocalOffer[];
@@ -508,6 +575,7 @@ function buildOfferRows({
   productById: Map<string, DbProduct>;
   storeById: Map<string, DbStore>;
   localOfferKeySet: Set<string>;
+  deletedDuplicateOfferUrlSet: Set<string>;
   issues: IssueRow[];
 }) {
   const rows: OfferVerificationRow[] = [];
@@ -515,10 +583,20 @@ function buildOfferRows({
     const key = offerCompositeKey(local.product_slug, local.store_slug, local.offer_url);
     const remote = offerByLocalKey.get(key);
     const rowIssues: string[] = [];
-    if (!remote) rowIssues.push("missing_offer_in_supabase");
+    const expectedDeletedDuplicate =
+      !remote && deletedDuplicateOfferUrlSet.has(normalizeUrl(local.offer_url));
+    if (!remote && !expectedDeletedDuplicate) {
+      rowIssues.push("missing_offer_in_supabase");
+    }
     if (remote && !samePrice(local.price, remote.price)) rowIssues.push("price_mismatch");
     if (remote && local.currency && remote.currency !== local.currency) rowIssues.push("currency_mismatch");
     pushIssues(issues, rowIssues, local.product_slug, local.offer_url);
+    const verificationStatus =
+      rowIssues.length > 0
+        ? "issue"
+        : expectedDeletedDuplicate
+          ? "expected_deleted_duplicate"
+          : "ok";
     rows.push({
       scope: "last_batch",
       preview_product_key: local.preview_product_key,
@@ -536,8 +614,10 @@ function buildOfferRows({
       supabase_currency: remote?.currency ?? "",
       supabase_source_type: remote?.source_type ?? "",
       supabase_is_active: remote ? String(remote.is_active) : "",
-      verification_status: rowIssues.length === 0 ? "ok" : "issue",
-      issues: rowIssues.join("|"),
+      verification_status: verificationStatus,
+      issues: expectedDeletedDuplicate
+        ? "ignored_deleted_duplicate"
+        : rowIssues.join("|"),
     });
   }
 
@@ -619,22 +699,39 @@ function buildStoreSummary({
   for (const offer of localOffers) stores.add(offer.store_slug || "unknown");
   return Array.from(stores)
     .sort()
-    .map((store) => ({
-      store_slug: store,
-      supabase_offers: dbOffers.filter(
-        (offer) => (storeById.get(offer.store_id)?.slug ?? "unknown") === store,
-      ).length,
-      last_batch_offers: localOffers.filter((offer) => offer.store_slug === store).length,
-      last_batch_offers_found: offerRows.filter(
-        (row) => row.scope === "last_batch" && row.local_store_slug === store && row.exists_in_supabase === "true",
-      ).length,
-      last_batch_offers_missing: offerRows.filter(
-        (row) => row.scope === "last_batch" && row.local_store_slug === store && row.exists_in_supabase === "false",
-      ).length,
-      supabase_offers_not_in_last_batch: offerRows.filter(
-        (row) => row.scope === "supabase_only" && row.supabase_store_slug === store,
-      ).length,
-    }));
+    .map((store) => {
+      const lastBatchMissingRaw = offerRows.filter(
+        (row) =>
+          row.scope === "last_batch" &&
+          row.local_store_slug === store &&
+          row.exists_in_supabase === "false",
+      ).length;
+      const ignoredDeletedDuplicates = offerRows.filter(
+        (row) =>
+          row.scope === "last_batch" &&
+          row.local_store_slug === store &&
+          row.verification_status === "expected_deleted_duplicate",
+      ).length;
+      const missingReal = lastBatchMissingRaw - ignoredDeletedDuplicates;
+
+      return {
+        store_slug: store,
+        supabase_offers: dbOffers.filter(
+          (offer) => (storeById.get(offer.store_id)?.slug ?? "unknown") === store,
+        ).length,
+        last_batch_offers: localOffers.filter((offer) => offer.store_slug === store).length,
+        last_batch_offers_found: offerRows.filter(
+          (row) => row.scope === "last_batch" && row.local_store_slug === store && row.exists_in_supabase === "true",
+        ).length,
+        last_batch_offers_missing: missingReal,
+        last_batch_offers_missing_raw: lastBatchMissingRaw,
+        last_batch_offers_missing_ignored_deleted_duplicates: ignoredDeletedDuplicates,
+        last_batch_offers_missing_real: missingReal,
+        supabase_offers_not_in_last_batch: offerRows.filter(
+          (row) => row.scope === "supabase_only" && row.supabase_store_slug === store,
+        ).length,
+      };
+    });
 }
 
 function buildDuplicateRows({
@@ -699,7 +796,11 @@ function printReport(report: VerificationReport) {
   console.log(`- Supabase products not in last batch: ${report.totals.supabaseProductsNotInLastBatch}`);
   console.log(`- last batch offers ready: ${report.totals.localOffersReady}`);
   console.log(`- last batch offers found: ${report.totals.localOffersFound}`);
-  console.log(`- last batch offers missing: ${report.totals.localOffersMissing}`);
+  console.log(`- last batch offers missing raw: ${report.totals.localOffersMissingRaw}`);
+  console.log(
+    `- last batch offers missing ignored deleted duplicates: ${report.totals.localOffersMissingIgnoredDeletedDuplicates}`,
+  );
+  console.log(`- last batch offers missing real: ${report.totals.localOffersMissingReal}`);
   console.log(`- Supabase offers not in last batch: ${report.totals.supabaseOffersNotInLastBatch}`);
   console.log(`- products without offers: ${report.totals.productsWithoutOffers}`);
   console.log(`- orphan/broken offers: ${report.totals.orphanOffers}`);
@@ -815,6 +916,9 @@ function storesCsv(rows: StoreSummaryRow[]) {
       "last_batch_offers",
       "last_batch_offers_found",
       "last_batch_offers_missing",
+      "last_batch_offers_missing_raw",
+      "last_batch_offers_missing_ignored_deleted_duplicates",
+      "last_batch_offers_missing_real",
       "supabase_offers_not_in_last_batch",
     ],
     rows.map((row) => [
@@ -823,6 +927,9 @@ function storesCsv(rows: StoreSummaryRow[]) {
       String(row.last_batch_offers),
       String(row.last_batch_offers_found),
       String(row.last_batch_offers_missing),
+      String(row.last_batch_offers_missing_raw),
+      String(row.last_batch_offers_missing_ignored_deleted_duplicates),
+      String(row.last_batch_offers_missing_real),
       String(row.supabase_offers_not_in_last_batch),
     ]),
   );
@@ -986,6 +1093,15 @@ function assertHeaders(index: Map<string, number>, headers: string[], filePath: 
   if (missing.length > 0) {
     throw new Error(`${filePath} no tiene columnas requeridas: ${missing.join(", ")}`);
   }
+}
+
+function isMissingFileError(error: unknown) {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: string }).code === "ENOENT"
+  );
 }
 
 function cell(row: string[], index: Map<string, number>, key: string) {
