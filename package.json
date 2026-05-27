@@ -20,7 +20,8 @@
     "ingest:manual-decisions-apply": "tsx scripts/ingest/manual-decisions-apply.ts",
     "ingest:safe-import-preview": "tsx scripts/ingest/safe-import-preview.ts",
     "ingest:auto-match-suggestions": "tsx scripts/ingest/auto-match-suggestions.ts",
-    "ingest:safe-import-apply": "tsx scripts/ingest/safe-import-apply.ts"
+    "ingest:safe-import-apply": "tsx scripts/ingest/safe-import-apply.ts",
+    "ingest:post-import-verify": "tsx scripts/ingest/post-import-verify.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.106.1",
