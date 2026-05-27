@@ -70,6 +70,7 @@ export type OfferSort = "price_asc" | "price_desc" | "newest" | "trusted";
 
 export type ProductSort =
   | "relevance"
+  | "name"
   | "price_asc"
   | "price_desc"
   | "offers_desc"

@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { BadgeCheck, ChevronLeft, Store } from "lucide-react";
+import { BadgeCheck, ChevronLeft, ImageIcon, Store } from "lucide-react";
 
 import { OfferTable } from "@/components/offer-table";
 import { getProductBySlug } from "@/lib/data";
@@ -12,6 +12,8 @@ type ProductPageProps = {
   params: Promise<{ slug: string }>;
   searchParams: Promise<SearchParams>;
 };
+
+export const dynamic = "force-dynamic";
 
 const validSorts: OfferSort[] = ["price_asc", "price_desc", "trusted"];
 
@@ -42,11 +44,18 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
 
       <section className="grid gap-8 lg:grid-cols-[0.9fr_1.1fr] lg:items-start">
         <div className="overflow-hidden rounded-lg border border-stone-200 bg-white shadow-sm">
-          <img
-            src={product.imageUrl}
-            alt={product.name}
-            className="aspect-[4/3] w-full object-cover"
-          />
+          {product.imageUrl ? (
+            <img
+              src={product.imageUrl}
+              alt={product.name}
+              className="aspect-[4/3] w-full object-cover"
+            />
+          ) : (
+            <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 bg-gradient-to-br from-stone-100 via-white to-emerald-50 text-stone-400">
+              <ImageIcon size={42} aria-hidden="true" />
+              <span className="text-sm font-semibold text-stone-500">Sin imagen disponible</span>
+            </div>
+          )}
         </div>
 
         <div className="space-y-6">

@@ -218,6 +218,12 @@ export function sortProducts(
     return sorted.sort((a, b) => getLatestOfferDate(b) - getLatestOfferDate(a));
   }
 
+  if (sort === "name") {
+    return sorted.sort((a, b) =>
+      a.name.localeCompare(b.name, "es-PY", { sensitivity: "base" }),
+    );
+  }
+
   return sorted.sort(
     (a, b) =>
       relevanceScore(b, filters.query) - relevanceScore(a, filters.query) ||

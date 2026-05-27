@@ -22,6 +22,8 @@ const sortOptions: { value: ProductSort; label: string }[] = [
 
 const validSorts = sortOptions.map((option) => option.value);
 
+export const dynamic = "force-dynamic";
+
 function getSort(params: SearchParams): ProductSort {
   const requestedSort = firstParam(params, "orden") as ProductSort | undefined;
   return requestedSort && validSorts.includes(requestedSort)

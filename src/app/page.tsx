@@ -39,6 +39,8 @@ const popularSearches = [
   "Smartwatch",
 ];
 
+export const dynamic = "force-dynamic";
+
 export default async function Home() {
   const [popularProducts, categories, stores, brands] = await Promise.all([
     getPopularProducts(),
@@ -169,7 +171,7 @@ export default async function Home() {
             </p>
           </div>
           <Link
-            href="/buscar"
+            href="/productos"
             className="hidden items-center gap-2 rounded-full border border-stone-200 bg-white px-4 py-2.5 text-sm font-semibold text-stone-700 transition hover:border-emerald-300 hover:text-emerald-700 sm:inline-flex"
           >
             Ver productos

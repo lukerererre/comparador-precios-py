@@ -45,7 +45,7 @@ type SupabaseStoreRow = {
   logo_url: string | null;
   website_url: string | null;
   trust_level: TrustLevel;
-  is_active: boolean | null;
+  is_active?: boolean | null;
 };
 
 type SupabaseRelation<T> = T | T[] | null | undefined;
@@ -59,6 +59,7 @@ type SupabaseOfferRow = {
   offer_url: string;
   availability: Availability;
   source_type: SourceType | null;
+  is_active?: boolean | null;
   last_checked_at: string | null;
   created_at: string;
   stores?: SupabaseRelation<SupabaseStoreRow>;
@@ -139,22 +140,28 @@ function mapOffer(row: SupabaseOfferRow): Offer {
 function mapProduct(row: SupabaseProductRow): Product {
   const category = firstRelation(row.categories);
   const brand = firstRelation(row.brands);
+  const offers = (row.offers ?? [])
+    .filter((offer) => offer.is_active !== false)
+    .map(mapOffer)
+    .filter((offer) => Number.isFinite(offer.price) && Boolean(offer.offerUrl));
 
   return {
     id: row.id,
     slug: row.slug,
     name: row.name,
     description: row.description,
-    imageUrl:
-      row.image_url ??
-      "https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=900&q=80",
+    imageUrl: row.image_url ?? "",
     categoryId: row.category_id,
     brandId: row.brand_id,
     isPopular: row.is_popular ?? false,
     category: category ? mapCategory(category) : undefined,
     brand: brand ? mapBrand(brand) : undefined,
-    offers: row.offers?.map(mapOffer) ?? [],
+    offers,
   };
+}
+
+function hasPublicOffer(product: Product) {
+  return (product.offers?.length ?? 0) > 0;
 }
 
 export const getCategories = cache(async (): Promise<Category[]> => {
@@ -245,6 +252,7 @@ export const getProducts = cache(async (): Promise<Product[]> => {
         offer_url,
         availability,
         source_type,
+        is_active,
         last_checked_at,
         created_at,
         stores(id, slug, name, logo_url, website_url, trust_level, is_active)
@@ -254,20 +262,32 @@ export const getProducts = cache(async (): Promise<Product[]> => {
     .eq("offers.is_active", true)
     .order("name", { ascending: true });
 
-  if (error || !data) {
+  if (error) {
+    throw new Error("No se pudieron cargar productos desde Supabase.");
+  }
+
+  if (!data) {
     return mockProducts;
   }
 
   return (data as unknown as SupabaseProductRow[]).map(mapProduct);
 });
 
-export async function getPopularProducts() {
+export async function getPublicProducts() {
   const products = await getProducts();
-  return products.filter((product) => product.isPopular).slice(0, 4);
+  return products.filter(hasPublicOffer);
+}
+
+export async function getPopularProducts() {
+  const products = await getPublicProducts();
+  const popularProducts = products.filter((product) => product.isPopular);
+  const fallbackProducts = sortProducts(products, "offers_desc");
+
+  return (popularProducts.length > 0 ? popularProducts : fallbackProducts).slice(0, 4);
 }
 
 export async function searchProducts(filters: ProductFilters) {
-  const products = await getProducts();
+  const products = await getPublicProducts();
   return sortProducts(
     products.filter((product) => productMatchesFilters(product, filters)),
     filters.sort,
@@ -276,7 +296,7 @@ export async function searchProducts(filters: ProductFilters) {
 }
 
 export async function getProductBySlug(slug: string) {
-  const products = await getProducts();
+  const products = await getPublicProducts();
   return products.find((product) => product.slug === slug) ?? null;
 }
 
@@ -286,7 +306,7 @@ export async function getStoreBySlug(slug: string) {
 }
 
 export async function getOffersByStoreSlug(slug: string) {
-  const products = await getProducts();
+  const products = await getPublicProducts();
 
   return products.flatMap((product) =>
     (product.offers ?? [])

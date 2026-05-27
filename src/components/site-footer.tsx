@@ -20,6 +20,9 @@ export function SiteFooter() {
           <Link href="/buscar" className="hover:text-stone-950">
             Buscar
           </Link>
+          <Link href="/productos" className="hover:text-stone-950">
+            Productos
+          </Link>
           <Link href="/#categorias" className="hover:text-stone-950">
             Categorías
           </Link>
