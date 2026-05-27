@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { getSiteUrl } from "@/lib/site-url";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -15,9 +16,13 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(getSiteUrl()),
   title: "PreciosParaguay | Comparador de precios de tecnología",
   description:
     "Comparador de precios de tecnología en Paraguay con tiendas, marcas y ofertas para comparar.",
+  alternates: {
+    canonical: "/",
+  },
 };
 
 export const viewport: Viewport = {

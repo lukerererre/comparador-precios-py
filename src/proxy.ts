@@ -14,6 +14,10 @@ export function proxy(request: NextRequest) {
   const password = process.env.ADMIN_PASSWORD;
 
   if (!username || !password) {
+    if (process.env.NODE_ENV === "production") {
+      return unauthorized();
+    }
+
     return NextResponse.next();
   }
 
