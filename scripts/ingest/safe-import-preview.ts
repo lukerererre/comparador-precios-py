@@ -49,6 +49,33 @@ type AppliedDecisionRow = ManualDecisionRow & {
     | "automatic_classification";
 };
 
+type TargetEnrichRow = {
+  candidate: {
+    target: string;
+    store: string;
+    productFound: string;
+    productNormalizedName: string;
+    price: number | null;
+    currency: string;
+    url: string | null;
+  };
+  enrichedProduct: string;
+  brand: string;
+  category: string;
+  price: number | null;
+  currency: string;
+  imageUrl: string | null;
+  attributes?: {
+    normalizationNotes?: string[];
+  };
+  warnings: string[];
+  errors: string[];
+  match: {
+    exactKey: string;
+    variantKey: string;
+  };
+};
+
 type CatalogOffer = {
   endpointKey: string;
   store: string;
@@ -121,11 +148,13 @@ type PreviewReport = {
   dryRun: true;
   inputs: {
     latestProducts: string;
+    targetEnrichReport: string;
     manualDecisions: string;
     appliedDecisions: string;
   };
   totals: {
     latestProductsRead: number;
+    targetEnrichRowsRead: number;
     catalogOffers: number;
     previewProducts: number;
     previewOffers: number;
@@ -148,6 +177,7 @@ type PreviewReport = {
 
 const REPORT_DIR = path.join(process.cwd(), "data", "import");
 const LATEST_PRODUCTS_PATH = path.join(REPORT_DIR, "latest-products.csv");
+const TARGET_ENRICH_PATH = path.join(REPORT_DIR, "target-enrich-report.json");
 const MANUAL_DECISIONS_PATH = path.join(REPORT_DIR, "manual-match-decisions.csv");
 const APPLIED_DECISIONS_JSON_PATH = path.join(
   REPORT_DIR,
@@ -164,17 +194,20 @@ const PREVIEW_SUMMARY_PATH = path.join(REPORT_DIR, "safe-import-summary.csv");
 async function main() {
   const issues: Issue[] = [];
   const latestProducts = await readLatestProducts(issues);
+  const targetEnrichRows = await readTargetEnrichRows(issues);
   const manualDecisions = await readManualDecisions();
   const appliedDecisions = await readAppliedDecisions();
   await warnIfAppliedReportIsStale(issues);
 
   const catalog = buildCatalog({
     latestProducts,
+    targetEnrichRows,
     appliedDecisions,
     issues,
   });
   const preview = buildPreview({
     latestProducts,
+    targetEnrichRows,
     manualDecisions,
     appliedDecisions,
     catalog,
@@ -233,6 +266,29 @@ async function readLatestProducts(issues: Issue[]) {
         code: "missing_latest_products",
         message:
           "No existe data/import/latest-products.csv; el preview usara solo URLs presentes en decisiones manuales.",
+        match_key: "",
+        url: "",
+      });
+      return [];
+    }
+    throw error;
+  }
+}
+
+async function readTargetEnrichRows(issues: Issue[]) {
+  try {
+    const raw = await readFile(TARGET_ENRICH_PATH, "utf8");
+    const parsed = JSON.parse(raw) as { results?: TargetEnrichRow[] };
+    return Array.isArray(parsed.results)
+      ? parsed.results.filter((row) => row.candidate?.store && row.candidate?.url)
+      : [];
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("ENOENT")) {
+      issues.push({
+        severity: "warning",
+        code: "missing_target_enrich_report",
+        message:
+          "No existe data/import/target-enrich-report.json; algunas URLs de decisiones manuales pueden quedar incompletas.",
         match_key: "",
         url: "",
       });
@@ -339,14 +395,24 @@ async function warnIfAppliedReportIsStale(issues: Issue[]) {
 
 function buildCatalog({
   latestProducts,
+  targetEnrichRows,
   appliedDecisions,
   issues,
 }: {
   latestProducts: LatestProductRow[];
+  targetEnrichRows: TargetEnrichRow[];
   appliedDecisions: AppliedDecisionRow[];
   issues: Issue[];
 }) {
   const offersByEndpoint = new Map<string, CatalogOffer>();
+  const targetByEndpoint = new Map(
+    targetEnrichRows
+      .filter((row) => row.candidate.url)
+      .map((row) => [
+        endpointKey(row.candidate.store, row.candidate.url ?? ""),
+        row,
+      ]),
+  );
 
   for (const row of latestProducts) {
     const offer = offerFromLatestProduct(row);
@@ -370,6 +436,7 @@ function buildCatalog({
       productName: decision.producto_a,
       url: decision.url_a,
       matchKey: decision.match_key,
+      targetByEndpoint,
       issues,
     });
     addManualEndpoint(offersByEndpoint, {
@@ -377,6 +444,7 @@ function buildCatalog({
       productName: decision.producto_b,
       url: decision.url_b,
       matchKey: decision.match_key,
+      targetByEndpoint,
       issues,
     });
   }
@@ -405,6 +473,37 @@ function offerFromLatestProduct(row: LatestProductRow): CatalogOffer {
   };
 }
 
+function offerFromTargetEnrich(row: TargetEnrichRow): CatalogOffer {
+  const url = row.candidate.url ?? "";
+  const price = row.price ?? row.candidate.price;
+  return {
+    endpointKey: endpointKey(row.candidate.store, url),
+    store: row.candidate.store,
+    productName:
+      row.enrichedProduct ||
+      row.candidate.productNormalizedName ||
+      row.candidate.productFound,
+    originalName: row.candidate.productFound,
+    normalizedName: row.enrichedProduct || row.candidate.productNormalizedName,
+    slug: "",
+    matchExactKey: row.match.exactKey,
+    matchVariantKey: row.match.variantKey,
+    brand: row.brand,
+    category: row.category,
+    price: price === null ? "" : String(price),
+    currency: row.currency || row.candidate.currency || "PYG",
+    offerUrl: url,
+    imageUrl: row.imageUrl ?? "",
+    warnings: uniqueSorted([
+      "filled_from_target_enrich_report",
+      ...(row.warnings ?? []),
+      ...(row.errors ?? []).map((error) => `target_enrich_error:${error}`),
+      ...(row.attributes?.normalizationNotes ?? []),
+    ]),
+    source: "manual_decision_pair",
+  };
+}
+
 function addManualEndpoint(
   offersByEndpoint: Map<string, CatalogOffer>,
   input: {
@@ -412,6 +511,7 @@ function addManualEndpoint(
     productName: string;
     url: string;
     matchKey: string;
+    targetByEndpoint: Map<string, TargetEnrichRow>;
     issues: Issue[];
   },
 ) {
@@ -427,6 +527,12 @@ function addManualEndpoint(
   }
   const key = endpointKey(input.store, input.url);
   if (offersByEndpoint.has(key)) return;
+  const targetRow = input.targetByEndpoint.get(key);
+  if (targetRow) {
+    offersByEndpoint.set(key, offerFromTargetEnrich(targetRow));
+    return;
+  }
+  const inferred = inferPublicProductFacts(input.productName);
   offersByEndpoint.set(key, {
     endpointKey: key,
     store: input.store,
@@ -436,25 +542,32 @@ function addManualEndpoint(
     slug: "",
     matchExactKey: "",
     matchVariantKey: "",
-    brand: "",
-    category: "",
+    brand: inferred.brand,
+    category: inferred.category,
     price: "",
     currency: "",
     offerUrl: input.url,
     imageUrl: "",
-    warnings: ["missing_latest_product_row_for_manual_url"],
+    warnings: uniqueSorted([
+      "missing_latest_product_row_for_manual_url",
+      "missing_target_enrich_row_for_manual_url",
+      ...(inferred.brand ? ["brand_inferred_from_name"] : []),
+      ...(inferred.category ? ["category_inferred_from_name"] : []),
+    ]),
     source: "manual_decision_pair",
   });
 }
 
 function buildPreview({
   latestProducts,
+  targetEnrichRows,
   manualDecisions,
   appliedDecisions,
   catalog,
   issues,
 }: {
   latestProducts: LatestProductRow[];
+  targetEnrichRows: TargetEnrichRow[];
   manualDecisions: ManualDecisionRow[];
   appliedDecisions: AppliedDecisionRow[];
   catalog: CatalogOffer[];
@@ -517,11 +630,13 @@ function buildPreview({
     dryRun: true,
     inputs: {
       latestProducts: path.relative(process.cwd(), LATEST_PRODUCTS_PATH),
+      targetEnrichReport: path.relative(process.cwd(), TARGET_ENRICH_PATH),
       manualDecisions: path.relative(process.cwd(), MANUAL_DECISIONS_PATH),
       appliedDecisions: path.relative(process.cwd(), APPLIED_DECISIONS_JSON_PATH),
     },
     totals: {
       latestProductsRead: latestProducts.length,
+      targetEnrichRowsRead: targetEnrichRows.length,
       catalogOffers: catalog.length,
       previewProducts: products.length,
       previewOffers: offers.length,
@@ -900,6 +1015,7 @@ function summaryCsv(report: PreviewReport) {
 function printPreview(report: PreviewReport) {
   console.log("Safe import preview (dry-run local)");
   console.log(`- latest-products leidos: ${report.totals.latestProductsRead}`);
+  console.log(`- target-enrich rows leidas: ${report.totals.targetEnrichRowsRead}`);
   console.log(`- ofertas en catalogo preview: ${report.totals.catalogOffers}`);
   console.log(`- productos que se crearian: ${report.totals.previewProducts}`);
   console.log(`- ofertas que se asociarian: ${report.totals.previewOffers}`);
@@ -1051,11 +1167,46 @@ function firstNonEmpty(values: string[]) {
   return values.find((value) => value.trim()) ?? "";
 }
 
+function inferPublicProductFacts(name: string) {
+  const value = stripDiacritics(name).toLowerCase();
+  const brandRules: Array<[string, RegExp]> = [
+    ["Apple", /\b(apple|iphone|ipad|macbook|airpods)\b/],
+    ["Samsung", /\b(samsung|galaxy)\b/],
+    ["Xiaomi", /\b(xiaomi|redmi|poco)\b/],
+    ["JBL", /\bjbl\b/],
+    ["Sony", /\b(sony|playstation|ps5|ps4)\b/],
+    ["Lenovo", /\blenovo\b/],
+    ["Asus", /\basus\b/],
+    ["HP", /\bhp\b/],
+    ["Dell", /\bdell\b/],
+    ["Realme", /\brealme\b/],
+    ["QCY", /\bqcy\b/],
+  ];
+  const categoryRules: Array<[string, RegExp]> = [
+    ["celulares", /\b(iphone|galaxy|redmi|poco|realme|celular|smartphone)\b/],
+    ["notebooks", /\b(notebook|laptop|macbook|ideapad|vivobook|thinkpad|omnibook|inspiron)\b/],
+    ["auriculares", /\b(auricular|audifono|audifono|buds|airpods|headset|tune)\b/],
+    ["smartwatches", /\b(smartwatch|watch|band|reloj)\b/],
+    ["consolas", /\b(playstation|ps5|ps4|xbox|nintendo|switch|consola)\b/],
+    ["tablets", /\b(ipad|tablet)\b/],
+    ["accesorios", /\b(cargador|cable|adaptador|power bank|pendrive|mouse|teclado)\b/],
+  ];
+
+  return {
+    brand: brandRules.find(([, pattern]) => pattern.test(value))?.[0] ?? "",
+    category: categoryRules.find(([, pattern]) => pattern.test(value))?.[0] ?? "",
+  };
+}
+
 function splitList(value: string) {
   return value
     .split("|")
     .map((item) => item.trim())
     .filter(Boolean);
+}
+
+function stripDiacritics(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 }
 
 function hash(value: string) {
