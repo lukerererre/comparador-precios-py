@@ -6,6 +6,7 @@ const navItems = [
   { href: "/", label: "Inicio", className: "hidden sm:inline-flex" },
   { href: "/buscar", label: "Buscar", className: "" },
   { href: "/productos", label: "Productos", className: "" },
+  { href: "/tiendas", label: "Tiendas", className: "hidden sm:inline-flex" },
   { href: "/#categorias", label: "Categorías", className: "hidden sm:inline-flex" },
 ];
 

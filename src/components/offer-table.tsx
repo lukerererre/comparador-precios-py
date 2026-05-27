@@ -66,12 +66,16 @@ export function OfferTable({ offers, currentSort, productSlug }: OfferTableProps
               <div className="flex items-center gap-3">
                 {offer.store ? <StoreLogo store={offer.store} size="sm" /> : null}
                 <div className="min-w-0">
-                  <Link
-                    href={offer.store ? `/tiendas/${offer.store.slug}` : "#"}
-                    className="font-bold text-stone-950 hover:text-emerald-700"
-                  >
-                    {offer.store?.name ?? "Tienda"}
-                  </Link>
+                  {offer.store ? (
+                    <Link
+                      href={`/tiendas/${offer.store.slug}`}
+                      className="font-bold text-stone-950 hover:text-emerald-700"
+                    >
+                      {offer.store.name}
+                    </Link>
+                  ) : (
+                    <span className="font-bold text-stone-950">Tienda</span>
+                  )}
                 </div>
               </div>
 

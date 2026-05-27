@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowDownUp, X } from "lucide-react";
 
@@ -23,6 +24,12 @@ const sortOptions: { value: ProductSort; label: string }[] = [
 const validSorts = sortOptions.map((option) => option.value);
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Buscar | PreciosParaguay",
+  description:
+    "Buscá productos de tecnologia y compará precios entre tiendas de Paraguay.",
+};
 
 function getSort(params: SearchParams): ProductSort {
   const requestedSort = firstParam(params, "orden") as ProductSort | undefined;

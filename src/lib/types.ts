@@ -37,6 +37,11 @@ export type Store = {
   isActive: boolean;
 };
 
+export type StoreSummary = Store & {
+  offerCount: number;
+  productCount: number;
+};
+
 export type Product = {
   id: string;
   slug: string;

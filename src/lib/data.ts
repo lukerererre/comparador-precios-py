@@ -18,6 +18,7 @@ import type {
   ProductFilters,
   SourceType,
   Store,
+  StoreSummary,
   TrustLevel,
 } from "@/lib/types";
 import { productMatchesFilters, sortProducts } from "@/lib/format";
@@ -203,8 +204,12 @@ export const getCategories = cache(async (): Promise<Category[]> => {
     .select("id, slug, name, description, icon_name, sort_order")
     .order("sort_order", { ascending: true });
 
-  if (error || !data) {
-    return mockCategories;
+  if (error) {
+    throw new Error("No se pudieron cargar categorias desde Supabase.");
+  }
+
+  if (!data) {
+    return [];
   }
 
   return (data as unknown as SupabaseCategoryRow[]).map(mapCategory);
@@ -222,8 +227,12 @@ export const getBrands = cache(async (): Promise<Brand[]> => {
     .select("id, slug, name, logo_url")
     .order("name", { ascending: true });
 
-  if (error || !data) {
-    return mockBrands;
+  if (error) {
+    throw new Error("No se pudieron cargar marcas desde Supabase.");
+  }
+
+  if (!data) {
+    return [];
   }
 
   return (data as unknown as SupabaseBrandRow[]).map(mapBrand);
@@ -242,8 +251,12 @@ export const getStores = cache(async (): Promise<Store[]> => {
     .eq("is_active", true)
     .order("name", { ascending: true });
 
-  if (error || !data) {
-    return mockStores;
+  if (error) {
+    throw new Error("No se pudieron cargar tiendas desde Supabase.");
+  }
+
+  if (!data) {
+    return [];
   }
 
   return (data as unknown as SupabaseStoreRow[]).map(mapStore);
@@ -267,16 +280,16 @@ export const getProducts = cache(async (): Promise<Product[]> => {
   }
 
   if (!data) {
-    return mockProducts;
+    return [];
   }
 
   return (data as unknown as SupabaseProductRow[]).map(mapProduct);
 });
 
-export async function getPublicProducts() {
+export const getPublicProducts = cache(async () => {
   const products = await getProducts();
   return products.filter(hasPublicOffer);
-}
+});
 
 export async function getPopularProducts() {
   const products = await getPublicProducts();
@@ -295,7 +308,7 @@ export async function searchProducts(filters: ProductFilters) {
   );
 }
 
-export async function getProductBySlug(slug: string) {
+export const getProductBySlug = cache(async (slug: string) => {
   const supabase = getSupabasePublicClient();
 
   if (!supabase) {
@@ -313,14 +326,31 @@ export async function getProductBySlug(slug: string) {
   }
 
   return data ? mapProduct(data as unknown as SupabaseProductRow) : null;
-}
+});
 
-export async function getStoreBySlug(slug: string) {
+export const getStoreBySlug = cache(async (slug: string) => {
   const stores = await getStores();
   return stores.find((store) => store.slug === slug) ?? null;
+});
+
+export async function getStoreSummaries(): Promise<StoreSummary[]> {
+  const [stores, products] = await Promise.all([getStores(), getPublicProducts()]);
+
+  return stores.map((store) => {
+    const storeOffers = products.flatMap((product) =>
+      (product.offers ?? []).filter((offer) => offer.storeId === store.id),
+    );
+    const productIds = new Set(storeOffers.map((offer) => offer.productId));
+
+    return {
+      ...store,
+      offerCount: storeOffers.length,
+      productCount: productIds.size,
+    };
+  });
 }
 
-export async function getOffersByStoreSlug(slug: string) {
+export const getOffersByStoreSlug = cache(async (slug: string) => {
   const products = await getPublicProducts();
 
   return products.flatMap((product) =>
@@ -328,7 +358,7 @@ export async function getOffersByStoreSlug(slug: string) {
       .filter((offer) => offer.store?.slug === slug)
       .map((offer) => ({ ...offer, product })),
   );
-}
+});
 
 export async function getOfferById(id: string) {
   const supabase = getSupabasePublicClient();

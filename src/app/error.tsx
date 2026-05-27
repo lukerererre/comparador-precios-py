@@ -1,0 +1,30 @@
+"use client";
+
+type PublicErrorProps = {
+  reset: () => void;
+};
+
+export default function PublicError({ reset }: PublicErrorProps) {
+  return (
+    <div className="mx-auto w-full max-w-3xl px-4 py-14 text-center sm:px-6 lg:px-8">
+      <div className="rounded-lg border border-red-100 bg-white p-8 shadow-sm">
+        <p className="text-sm font-bold uppercase text-red-600">
+          No pudimos cargar la pagina
+        </p>
+        <h1 className="mt-2 text-2xl font-bold text-stone-950">
+          Hubo un problema leyendo datos.
+        </h1>
+        <p className="mt-3 text-sm leading-6 text-stone-500">
+          Probá nuevamente en unos segundos.
+        </p>
+        <button
+          type="button"
+          onClick={reset}
+          className="mt-6 inline-flex h-11 items-center justify-center rounded-md bg-emerald-700 px-5 text-sm font-semibold text-white transition hover:bg-emerald-600"
+        >
+          Reintentar
+        </button>
+      </div>
+    </div>
+  );
+}

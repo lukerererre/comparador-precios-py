@@ -1,4 +1,5 @@
 /* eslint-disable @next/next/no-img-element */
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { BadgeCheck, ChevronLeft, ImageIcon, Store } from "lucide-react";
@@ -16,6 +17,35 @@ type ProductPageProps = {
 export const dynamic = "force-dynamic";
 
 const validSorts: OfferSort[] = ["price_asc", "price_desc", "trusted"];
+
+export async function generateMetadata({
+  params,
+}: Pick<ProductPageProps, "params">): Promise<Metadata> {
+  const { slug } = await params;
+  const product = await getProductBySlug(slug);
+
+  if (!product) {
+    return {
+      title: "Producto no encontrado | PreciosParaguay",
+      description: "No encontramos ese producto en el catalogo de PreciosParaguay.",
+    };
+  }
+
+  const lowestOffer = getLowestOffer(product);
+  const descriptor = [product.brand?.name, product.category?.name]
+    .filter(Boolean)
+    .join(" · ");
+  const priceText = lowestOffer
+    ? ` desde ${formatPrice(lowestOffer.price, lowestOffer.currency)}`
+    : "";
+
+  return {
+    title: `${product.name} | PreciosParaguay`,
+    description: `Compará ${product.name}${priceText} en tiendas de Paraguay.${
+      descriptor ? ` ${descriptor}.` : ""
+    }`,
+  };
+}
 
 export default async function ProductPage({ params, searchParams }: ProductPageProps) {
   const [{ slug }, query] = await Promise.all([params, searchParams]);

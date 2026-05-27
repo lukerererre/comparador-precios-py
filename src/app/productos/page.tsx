@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowDownUp, Search } from "lucide-react";
 
@@ -12,7 +13,7 @@ type ProductsPageProps = {
 
 export const dynamic = "force-dynamic";
 
-export const metadata = {
+export const metadata: Metadata = {
   title: "Productos | PreciosParaguay",
   description: "Catalogo de productos reales para comparar precios en Paraguay.",
 };

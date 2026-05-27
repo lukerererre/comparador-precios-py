@@ -23,6 +23,9 @@ export function SiteFooter() {
           <Link href="/productos" className="hover:text-stone-950">
             Productos
           </Link>
+          <Link href="/tiendas" className="hover:text-stone-950">
+            Tiendas
+          </Link>
           <Link href="/#categorias" className="hover:text-stone-950">
             Categorías
           </Link>
