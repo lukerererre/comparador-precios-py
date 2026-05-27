@@ -99,16 +99,16 @@ export default async function StorePage({ params }: StorePageProps) {
                   </p>
                 </div>
                 <div className="lg:text-right">
-                  <Link
-                    href={`/ofertas/${offer.id}/click`}
+                  <a
+                    href={offer.offerUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     title="Abre el link directo del producto en la tienda"
                     className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md border border-stone-200 px-4 text-sm font-black text-stone-700 transition hover:border-emerald-300 hover:text-emerald-700 lg:w-auto"
                   >
-                    Ir a la oferta
+                    Ver en tienda
                     <ExternalLink size={15} aria-hidden="true" />
-                  </Link>
+                  </a>
                 </div>
               </div>
             ))}

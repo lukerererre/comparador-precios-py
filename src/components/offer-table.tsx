@@ -77,9 +77,14 @@ export function OfferTable({ offers, currentSort, productSlug }: OfferTableProps
 
               <div className="flex items-center justify-between gap-3 lg:block">
                 <p className="text-xs font-bold text-stone-500 lg:hidden">Precio</p>
-                <p className="text-xl font-extrabold text-stone-950">
-                  {formatPrice(offer.price, offer.currency)}
-                </p>
+                <div>
+                  <p className="text-xl font-extrabold text-stone-950">
+                    {formatPrice(offer.price, offer.currency)}
+                  </p>
+                  <p className="mt-0.5 text-xs font-bold text-stone-500">
+                    {offer.currency}
+                  </p>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-3 lg:block">
@@ -88,17 +93,17 @@ export function OfferTable({ offers, currentSort, productSlug }: OfferTableProps
               </div>
 
               <div className="lg:text-right">
-                <Link
-                  href={`/ofertas/${offer.id}/click`}
+                <a
+                  href={offer.offerUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label={`Ir a la oferta de ${offer.store?.name ?? "la tienda"}`}
+                  aria-label={`Ver en tienda: ${offer.store?.name ?? "la tienda"}`}
                   title="Abre el link directo del producto en la tienda"
                   className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-md bg-emerald-800 px-4 text-sm font-bold text-white transition hover:bg-emerald-700 focus:outline-none focus:ring-4 focus:ring-emerald-100 lg:w-auto"
                 >
-                  Ir a la oferta
+                  Ver en tienda
                   <ExternalLink size={15} aria-hidden="true" />
-                </Link>
+                </a>
               </div>
             </div>
           ))}

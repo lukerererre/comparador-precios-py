@@ -31,6 +31,7 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
     : "price_asc";
   const lowestOffer = getLowestOffer(product);
   const offers = product.offers ?? [];
+  const storeCount = new Set(offers.map((offer) => offer.storeId)).size;
 
   return (
     <div className="mx-auto w-full max-w-7xl space-y-8 px-4 py-8 sm:px-6 lg:px-8">
@@ -90,10 +91,11 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
               </p>
               <p className="mt-2 flex items-center gap-2 text-2xl font-extrabold text-stone-950">
                 <Store size={22} aria-hidden="true" />
-                {offers.length}
+                {storeCount}
               </p>
               <p className="mt-1 text-xs font-bold text-emerald-800">
-                {offers.length === 1 ? "tienda" : "tiendas"}
+                {storeCount === 1 ? "tienda" : "tiendas"} / {offers.length}{" "}
+                {offers.length === 1 ? "oferta" : "ofertas"}
               </p>
             </div>
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
@@ -109,7 +111,25 @@ export default async function ProductPage({ params, searchParams }: ProductPageP
         </div>
       </section>
 
-      <OfferTable offers={offers} currentSort={currentSort} productSlug={product.slug} />
+      {offers.length > 0 ? (
+        <OfferTable offers={offers} currentSort={currentSort} productSlug={product.slug} />
+      ) : (
+        <section className="rounded-lg border border-dashed border-stone-300 bg-white p-8 text-center">
+          <h2 className="text-lg font-bold text-stone-950">
+            Este producto no tiene ofertas activas.
+          </h2>
+          <p className="mt-2 text-sm leading-6 text-stone-500">
+            Puede que la tienda haya pausado la oferta o que todavía falte cargar un
+            precio vigente para comparar.
+          </p>
+          <Link
+            href="/productos"
+            className="mt-5 inline-flex rounded-md border border-stone-200 px-4 py-2 text-sm font-semibold text-stone-700 transition hover:border-emerald-300 hover:text-emerald-700"
+          >
+            Ver otros productos
+          </Link>
+        </section>
+      )}
     </div>
   );
 }

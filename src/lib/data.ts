@@ -79,6 +79,33 @@ type SupabaseProductRow = {
   offers?: SupabaseOfferRow[] | null;
 };
 
+const productSelect = `
+  id,
+  slug,
+  name,
+  description,
+  image_url,
+  category_id,
+  brand_id,
+  is_popular,
+  categories(id, slug, name, description, icon_name, sort_order),
+  brands(id, slug, name, logo_url),
+  offers(
+    id,
+    product_id,
+    store_id,
+    price,
+    currency,
+    offer_url,
+    availability,
+    source_type,
+    is_active,
+    last_checked_at,
+    created_at,
+    stores(id, slug, name, logo_url, website_url, trust_level, is_active)
+  )
+`;
+
 function firstRelation<T>(value: SupabaseRelation<T>) {
   if (Array.isArray(value)) {
     return value[0];
@@ -231,34 +258,7 @@ export const getProducts = cache(async (): Promise<Product[]> => {
 
   const { data, error } = await supabase
     .from("products")
-    .select(
-      `
-      id,
-      slug,
-      name,
-      description,
-      image_url,
-      category_id,
-      brand_id,
-      is_popular,
-      categories(id, slug, name, description, icon_name, sort_order),
-      brands(id, slug, name, logo_url),
-      offers(
-        id,
-        product_id,
-        store_id,
-        price,
-        currency,
-        offer_url,
-        availability,
-        source_type,
-        is_active,
-        last_checked_at,
-        created_at,
-        stores(id, slug, name, logo_url, website_url, trust_level, is_active)
-      )
-    `,
-    )
+    .select(productSelect)
     .eq("offers.is_active", true)
     .order("name", { ascending: true });
 
@@ -296,8 +296,23 @@ export async function searchProducts(filters: ProductFilters) {
 }
 
 export async function getProductBySlug(slug: string) {
-  const products = await getPublicProducts();
-  return products.find((product) => product.slug === slug) ?? null;
+  const supabase = getSupabasePublicClient();
+
+  if (!supabase) {
+    return mockProducts.find((product) => product.slug === slug) ?? null;
+  }
+
+  const { data, error } = await supabase
+    .from("products")
+    .select(productSelect)
+    .eq("slug", slug)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error("No se pudo cargar el producto desde Supabase.");
+  }
+
+  return data ? mapProduct(data as unknown as SupabaseProductRow) : null;
 }
 
 export async function getStoreBySlug(slug: string) {
