@@ -25,7 +25,8 @@
     "ingest:duplicate-cleanup-plan": "tsx scripts/ingest/duplicate-cleanup-plan.ts",
     "ingest:duplicate-cleanup-apply": "tsx scripts/ingest/duplicate-cleanup-apply.ts",
     "ingest:orphan-products-cleanup-plan": "tsx scripts/ingest/orphan-products-cleanup-plan.ts",
-    "ingest:orphan-products-cleanup-apply": "tsx scripts/ingest/orphan-products-cleanup-apply.ts"
+    "ingest:orphan-products-cleanup-apply": "tsx scripts/ingest/orphan-products-cleanup-apply.ts",
+    "ingest:final-duplicates-cleanup-plan": "tsx scripts/ingest/final-duplicates-cleanup-plan.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.106.1",
