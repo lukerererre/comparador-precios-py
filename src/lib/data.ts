@@ -7,6 +7,8 @@ import {
   products as mockProducts,
   stores as mockStores,
 } from "@/lib/mock-data";
+import { productMatchesFilters, sortProducts } from "@/lib/format";
+import { logSupabaseReadError } from "@/lib/supabase/diagnostics";
 import { getSupabasePublicClient } from "@/lib/supabase/server";
 import type {
   Availability,
@@ -21,7 +23,6 @@ import type {
   StoreSummary,
   TrustLevel,
 } from "@/lib/types";
-import { productMatchesFilters, sortProducts } from "@/lib/format";
 
 type SupabaseCategoryRow = {
   id: string;
@@ -80,7 +81,15 @@ type SupabaseProductRow = {
   offers?: SupabaseOfferRow[] | null;
 };
 
-const productSelect = `
+export const publicCategorySelect =
+  "id, slug, name, description, icon_name, sort_order";
+
+export const publicBrandSelect = "id, slug, name, logo_url";
+
+export const publicStoreSelect =
+  "id, slug, name, logo_url, website_url, trust_level, is_active";
+
+export const publicProductSelect = `
   id,
   slug,
   name,
@@ -105,6 +114,20 @@ const productSelect = `
     created_at,
     stores(id, slug, name, logo_url, website_url, trust_level, is_active)
   )
+`;
+
+export const publicOfferSelect = `
+  id,
+  product_id,
+  store_id,
+  price,
+  currency,
+  offer_url,
+  availability,
+  source_type,
+  last_checked_at,
+  created_at,
+  stores(id, slug, name, logo_url, website_url, trust_level, is_active)
 `;
 
 function firstRelation<T>(value: SupabaseRelation<T>) {
@@ -201,10 +224,19 @@ export const getCategories = cache(async (): Promise<Category[]> => {
 
   const { data, error } = await supabase
     .from("categories")
-    .select("id, slug, name, description, icon_name, sort_order")
+    .select(publicCategorySelect)
     .order("sort_order", { ascending: true });
 
   if (error) {
+    logSupabaseReadError({
+      functionName: "getCategories",
+      table: "categories",
+      error,
+      query: {
+        select: publicCategorySelect,
+        order: "sort_order.asc",
+      },
+    });
     throw new Error("No se pudieron cargar categorias desde Supabase.");
   }
 
@@ -224,10 +256,19 @@ export const getBrands = cache(async (): Promise<Brand[]> => {
 
   const { data, error } = await supabase
     .from("brands")
-    .select("id, slug, name, logo_url")
+    .select(publicBrandSelect)
     .order("name", { ascending: true });
 
   if (error) {
+    logSupabaseReadError({
+      functionName: "getBrands",
+      table: "brands",
+      error,
+      query: {
+        select: publicBrandSelect,
+        order: "name.asc",
+      },
+    });
     throw new Error("No se pudieron cargar marcas desde Supabase.");
   }
 
@@ -247,11 +288,21 @@ export const getStores = cache(async (): Promise<Store[]> => {
 
   const { data, error } = await supabase
     .from("stores")
-    .select("id, slug, name, logo_url, website_url, trust_level, is_active")
+    .select(publicStoreSelect)
     .eq("is_active", true)
     .order("name", { ascending: true });
 
   if (error) {
+    logSupabaseReadError({
+      functionName: "getStores",
+      table: "stores",
+      error,
+      query: {
+        select: publicStoreSelect,
+        filters: ["is_active.eq.true"],
+        order: "name.asc",
+      },
+    });
     throw new Error("No se pudieron cargar tiendas desde Supabase.");
   }
 
@@ -271,11 +322,21 @@ export const getProducts = cache(async (): Promise<Product[]> => {
 
   const { data, error } = await supabase
     .from("products")
-    .select(productSelect)
+    .select(publicProductSelect)
     .eq("offers.is_active", true)
     .order("name", { ascending: true });
 
   if (error) {
+    logSupabaseReadError({
+      functionName: "getProducts",
+      table: "products",
+      error,
+      query: {
+        select: publicProductSelect,
+        filters: ["offers.is_active.eq.true"],
+        order: "name.asc",
+      },
+    });
     throw new Error("No se pudieron cargar productos desde Supabase.");
   }
 
@@ -317,11 +378,21 @@ export const getProductBySlug = cache(async (slug: string) => {
 
   const { data, error } = await supabase
     .from("products")
-    .select(productSelect)
+    .select(publicProductSelect)
     .eq("slug", slug)
     .maybeSingle();
 
   if (error) {
+    logSupabaseReadError({
+      functionName: "getProductBySlug",
+      table: "products",
+      error,
+      query: {
+        select: publicProductSelect,
+        filters: ["slug.eq.[slug]"],
+        maybeSingle: true,
+      },
+    });
     throw new Error("No se pudo cargar el producto desde Supabase.");
   }
 
@@ -366,23 +437,22 @@ export async function getOfferById(id: string) {
   if (supabase) {
     const { data, error } = await supabase
       .from("offers")
-      .select(
-        `
-        id,
-        product_id,
-        store_id,
-        price,
-        currency,
-        offer_url,
-        availability,
-        source_type,
-        last_checked_at,
-        created_at,
-        stores(id, slug, name, logo_url, website_url, trust_level, is_active)
-      `,
-      )
+      .select(publicOfferSelect)
       .eq("id", id)
       .maybeSingle();
+
+    if (error) {
+      logSupabaseReadError({
+        functionName: "getOfferById",
+        table: "offers",
+        error,
+        query: {
+          select: publicOfferSelect,
+          filters: ["id.eq.[id]"],
+          maybeSingle: true,
+        },
+      });
+    }
 
     if (!error && data) {
       return mapOffer(data as unknown as SupabaseOfferRow);

@@ -14,6 +14,17 @@ export function isSupabaseAdminConfigured() {
   return Boolean(supabaseUrl && supabaseServiceRoleKey);
 }
 
+export function getSupabasePublicEnvStatus() {
+  const anonKey = supabaseAnonKey ?? "";
+
+  return {
+    urlPresent: Boolean(supabaseUrl),
+    anonKeyPresent: Boolean(supabaseAnonKey),
+    anonKeyPrefix: anonKey.slice(0, 15),
+    anonKeyLength: anonKey.length,
+  };
+}
+
 export function getSupabasePublicClient() {
   if (!supabaseUrl || !supabaseAnonKey) {
     return null;
